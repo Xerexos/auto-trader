@@ -1,0 +1,59 @@
+# ---------------------------------------------------------------------------
+# auto-trader configuration
+# ---------------------------------------------------------------------------
+
+# Which broker to use: paper | robinhood | webull
+#   paper     - built-in simulator, no account needed (DEFAULT, start here)
+#   robinhood - your Robinhood account (no paper mode at Robinhood!)
+#   webull    - your Webull account; set webull.paper below
+broker: paper
+
+# Master safety switch. Real-money orders are only sent when ALL are true:
+#   1. broker is robinhood or webull (with webull.paper: false)
+#   2. live_trading: true
+#   3. environment variable AUTOTRADER_LIVE=yes
+# Otherwise orders are logged as "DRY-RUN" and nothing is sent.
+live_trading: false
+
+symbols: [SPY, QQQ, AAPL, MSFT, NVDA]
+
+strategy:
+  name: sma_crossover
+  fast: 20          # fast moving average (bars)
+  slow: 50          # slow moving average (bars)
+
+data:
+  source: yahoo     # yahoo | csv
+  csv_dir: data     # used when source is csv: one <SYMBOL>.csv per symbol (Date,Open,High,Low,Close,Volume)
+  interval: 1d
+  lookback_days: 400
+
+risk:
+  max_position_pct: 0.15        # max % of equity in any single symbol
+  max_total_exposure_pct: 0.90  # max % of equity invested overall
+  stop_loss_pct: 0.07           # sell if price falls this far below average cost
+  max_daily_loss_pct: 0.03      # halt new buys for the day after losing this much
+  max_trades_per_day: 10
+  min_cash_reserve: 100         # never spend the last $X
+
+paper:
+  starting_cash: 100000
+  commission: 0.0
+  slippage_pct: 0.0005
+
+webull:
+  paper: true       # use Webull's paper-trading account
+
+loop:
+  interval_minutes: 15
+  market_hours_only: true
+
+backtest:
+  start: "2018-01-01"
+  end: null          # null = today
+  commission: 0.0
+  slippage_pct: 0.0005
+
+kill_switch_file: KILL   # if this file exists, the bot places no orders
+state_dir: state
+log_dir: logs

@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from autotrader.brokers.base import Broker, OrderResult, Position
+
+
+def build_broker(cfg: dict) -> Broker:
+    name = cfg["broker"]
+    state_dir = Path(cfg["state_dir"])
+    if name == "paper":
+        from autotrader.brokers.paper import PaperBroker
+        from autotrader.data import get_latest_price
+
+        p = cfg["paper"]
+        return PaperBroker(state_dir / "paper_account.json",
+                           price_fn=lambda s: get_latest_price(s, cfg["data"]),
+                           starting_cash=p["starting_cash"], commission=p["commission"],
+                           slippage_pct=p["slippage_pct"])
+    if name == "robinhood":
+        from autotrader.brokers.robinhood import RobinhoodBroker
+        return RobinhoodBroker(state_dir)
+    if name == "webull":
+        from autotrader.brokers.webull import WebullBroker
+        return WebullBroker(state_dir, paper=cfg["webull"].get("paper", True))
+    raise ValueError(f"Unknown broker '{name}'. Use paper, robinhood or webull.")
+
+
+__all__ = ["Broker", "OrderResult", "Position", "build_broker"]

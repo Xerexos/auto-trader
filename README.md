@@ -1,0 +1,114 @@
+# auto-trader
+
+A small automated stock-trading bot built to be safe first. It can:
+
+- **Backtest** a strategy on historical prices and compare it with buy-and-hold.
+- **Paper trade** with a built-in simulator. This is the default and needs no account.
+- **Trade through Robinhood or Webull** using plug-in brokers. Webull's paper account is supported.
+- **Enforce risk limits** before every order: a position-size cap, a total-exposure cap, a stop-loss, a daily-loss halt, a cap on trades per day and a kill switch.
+- **Record every decision** in `logs/trades.csv` and `logs/autotrader.log`.
+
+> ⚠️ **Read this first.** This is experimental software, not financial advice. Automated trading can lose money quickly. A strategy that backtests well can still lose live. Start in paper mode and stay there until you understand what the bot does.
+
+## Quick start
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+
+python -m autotrader backtest                 # how would the strategy have done since 2018?
+python -m autotrader run --once               # one paper-trading cycle with the built-in simulator
+python -m autotrader status                   # cash, positions, P&L
+python -m autotrader run                      # keep running every 15 min during market hours
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `backtest [--start 2020-01-01] [--end ...] [--symbols SPY AAPL] [--out results]` | Runs a historical simulation and prints return, CAGR, max drawdown, Sharpe ratio and win rate, compared with buy-and-hold. `--out` also writes `equity.csv` and `trades.csv`. |
+| `run [--once]` | Runs the trading loop. With `--once` it runs a single cycle, which is handy with cron or Task Scheduler. |
+| `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
+| `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
+| `webull-login` | Logs in to Webull once (verification code and security question). The session is saved for later runs. |
+
+All settings are in `config.yaml`, which has comments explaining each one.
+
+## How it decides
+
+The default strategy is a **moving-average crossover** (`sma_crossover`). The bot holds a symbol while its 20-day average price is above its 50-day average, and it is out of that symbol otherwise. You can change `fast` and `slow` in `config.yaml`.
+
+Each cycle, for each symbol, the bot does the following:
+1. **Stop-loss.** If the price is `stop_loss_pct` below your average cost, it sells. It won't buy that symbol again until the signal resets (goes flat, then long again).
+2. **Exit.** If the signal is flat and you hold the symbol, it sells.
+3. **Entry.** If the signal is long and you don't hold the symbol, it buys as many whole shares as the risk limits allow.
+
+**How the risk limits work:**
+- The daily-loss halt stops new buys for the rest of the day. Sells are still allowed, because they reduce risk.
+- The kill switch blocks every order.
+
+To add your own strategy, subclass `autotrader.strategies.base.Strategy`, then register it in `autotrader/strategies/__init__.py`. The `target(bars)` method returns 1 (long) or 0 (flat) for each bar.
+
+## Brokers
+
+Set `broker:` in `config.yaml`.
+
+### `paper` (default)
+This is a built-in simulator. It fills orders at the latest price plus slippage and saves your account to `state/paper_account.json`. To start over, delete that file.
+
+### `webull`
+```bash
+pip install webull
+# put WEBULL_USERNAME / WEBULL_PASSWORD in .env
+python -m autotrader webull-login     # enter the code Webull sends you
+```
+With `webull.paper: true` (the default), the bot trades **Webull's paper account**. Real-money trading also needs `webull.paper: false`, `WEBULL_TRADE_PIN` set in `.env`, and the live-trading switches described below.
+
+### `robinhood`
+```bash
+pip install robin_stocks pyotp
+# put ROBINHOOD_USERNAME / ROBINHOOD_PASSWORD (and optionally ROBINHOOD_MFA_SECRET) in .env
+```
+**Robinhood has no paper-trading mode.** Until you turn on live trading, the bot runs in **DRY-RUN** mode with Robinhood. It reads your real account and logs what it *would* do, but sends no orders.
+
+> **About these integrations.** Neither Robinhood nor Webull offers an official public API for retail stock trading through these libraries. `robin_stocks` and `webull` are community-maintained, unofficial libraries.
+> - They can stop working whenever the broker changes its private API.
+> - Automated access may go against the broker's terms of service.
+> - These adapters have not been tested against real accounts.
+>
+> Try them with paper or dry-run mode first.
+
+## Turning on real-money trading
+
+Real orders are sent **only** when all three of these are true:
+1. `broker` is `robinhood`, or `webull` with `webull.paper: false`.
+2. `live_trading: true` is set in `config.yaml`.
+3. The environment variable `AUTOTRADER_LIVE=yes` is set (in `.env`).
+
+If any one is missing, orders are logged as `DRY-RUN` and nothing is sent. When live trading is active, the startup log shows a warning.
+
+## Market data
+
+By default, market data comes from Yahoo Finance through `yfinance`, which is free and gives daily bars. To use your own data, set `data.source: csv` and put one `<SYMBOL>.csv` file per symbol (with `Date,Open,High,Low,Close,Volume` columns) in `data/`. The live loop checks regular US market hours (9:30–16:00 ET, Monday–Friday). It does not know about exchange holidays.
+
+## Tests
+
+```bash
+python -m pytest -q
+```
+
+## Project layout
+
+```
+autotrader/
+  cli.py            command-line entry point
+  config.py         config loading and live-trading safety gates
+  data.py           Yahoo / CSV price data
+  strategies/       strategy interface and SMA crossover
+  backtest.py       event-driven backtester and metrics
+  risk.py           risk manager (limits, daily-loss halt, kill switch)
+  engine.py         live/paper trading loop and trade journal
+  brokers/          paper simulator, Robinhood, Webull
+tests/              unit tests (no network needed)
+```

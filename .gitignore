@@ -1,0 +1,12 @@
+.env
+state/
+logs/
+KILL
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+*.pickle
+webull_credentials.json
+did.bin
