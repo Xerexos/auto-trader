@@ -7,6 +7,7 @@ A small automated stock-trading bot built to be safe first. It can:
 - **Trade through Public.com, Robinhood or Webull** using plug-in brokers. Public.com uses its official API, and Webull's paper account is supported.
 - **Enforce risk limits** before every order: a position-size cap, a total-exposure cap, a stop-loss, a daily-loss halt, a cap on trades per day and a kill switch.
 - **Record every decision** in `logs/trades.csv` and `logs/autotrader.log`.
+- **Run from a web dashboard or the Android app.** You can see your account, start and stop the bot, use the kill switch, run backtests and change settings from either one.
 
 > ⚠️ **Read this first.** This is experimental software, not financial advice. Automated trading can lose money quickly. A strategy that backtests well can still lose live. Start in paper mode and stay there until you understand what the bot does.
 
@@ -31,6 +32,7 @@ python -m autotrader run                      # keep running every 15 min during
 | `run [--once]` | Runs the trading loop. With `--once` it runs a single cycle, which is handy with cron or Task Scheduler. |
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
+| `serve [--host 0.0.0.0] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. |
 | `webull-login` | Logs in to Webull once (verification code and security question). The session is saved for later runs. |
 
 All settings are in `config.yaml`, which has comments explaining each one.
@@ -93,6 +95,54 @@ pip install robin_stocks pyotp
 >
 > Try them with paper or dry-run mode first.
 
+## Web dashboard
+
+```bash
+python -m autotrader serve
+```
+Open **http://localhost:8000** and paste the **access token** that the command prints.
+
+You can choose your own token by setting `AUTOTRADER_WEB_TOKEN` in `.env`. Otherwise one is generated and saved to `state/web_token.txt`.
+
+| Screen | What you can do |
+|---|---|
+| **Dashboard** | See account value, cash, today's P&L and positions. Start or stop the bot, run one check, and use the **Stop all trading** kill switch. |
+| **Trades** | Read the full trade journal: PAPER, DRY-RUN or LIVE, and why each trade happened. |
+| **Backtest** | Test the strategy on any symbols and dates, and see a chart against buy-and-hold. |
+| **Settings** | Change symbols, moving averages, risk limits and the schedule. |
+| **Logs** | Watch the bot's activity as it happens. |
+
+For safety, the app **cannot** change the broker or turn on real-money trading. Those settings can only be changed on the server, in `config.yaml` and `.env`.
+
+The dashboard is also an installable web app (a PWA). In Chrome on Android, open the menu and choose **Add to Home screen**.
+
+## Android app
+
+The Android app is in `mobile/`. It's the same dashboard packaged as a real app with Capacitor. It's a remote control: **the bot itself keeps running on your computer or server**, and your broker passwords and API keys never leave that machine.
+
+**Get the APK:** every push to `main` builds one automatically.
+1. On GitHub, go to **Actions → Android APK** and open the latest successful run.
+2. Download the **auto-trader-android** file. It's a zip containing `app-debug.apk`.
+3. Copy the APK to your phone and open it. Android will ask you to allow installs from that source.
+
+**Connect it to your bot:**
+1. On the computer that runs the bot, start the server so your phone can reach it:
+   ```bash
+   python -m autotrader serve --host 0.0.0.0
+   ```
+2. Find that computer's local IP address, such as `192.168.1.20`.
+3. Open the app, enter `http://192.168.1.20:8000` and the access token, then tap **Connect**.
+
+**Away from home:** don't open port 8000 to the internet. Install [Tailscale](https://tailscale.com/) (free) on the computer and the phone, then use the computer's Tailscale address in the app. Your connection stays private and encrypted.
+
+**Build it yourself:** install Node 20+, JDK 21 and Android Studio, then run:
+```bash
+cd mobile
+npm install
+npm run sync         # copies the dashboard into the Android project
+npm run open         # opens Android Studio (or: npm run build:debug)
+```
+
 ## Turning on real-money trading
 
 Real orders are sent **only** when all three of these are true:
@@ -124,5 +174,8 @@ autotrader/
   risk.py           risk manager (limits, daily-loss halt, kill switch)
   engine.py         live/paper trading loop and trade journal
   brokers/          paper simulator, Public.com, Robinhood, Webull
+  web/              web API (FastAPI) and the dashboard UI (static/)
+mobile/             Android app (Capacitor) that wraps the dashboard
+.github/workflows/  CI: tests and Android APK build
 tests/              unit tests (no network needed)
 ```
