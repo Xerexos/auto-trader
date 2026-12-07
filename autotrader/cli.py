@@ -140,6 +140,30 @@ def cmd_webull_login(cfg: dict, args) -> int:
     return 0
 
 
+def cmd_serve(cfg: dict, args) -> int:
+    import uvicorn
+
+    from autotrader.web.server import create_app, get_token
+
+    _setup_logging(cfg)
+    _banner(cfg)
+    token = get_token(cfg["state_dir"])
+    app = create_app(args.config, token=token, extra_origins=args.allow_origin)
+    if args.start_bot:
+        app.state.bot.start()
+    shown = "localhost" if args.host in ("127.0.0.1", "localhost") else "<this computer's IP address>"
+    print("\n" + "=" * 64)
+    print(f"  auto-trader dashboard:  http://{shown}:{args.port}")
+    print(f"  access token:           {token}")
+    print("  (set AUTOTRADER_WEB_TOKEN in .env to choose your own)")
+    if args.host not in ("127.0.0.1", "localhost"):
+        print("  Reachable from other devices on your network. Use a strong token,")
+        print("  and don't expose this port to the internet without HTTPS (see README).")
+    print("=" * 64 + "\n")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="autotrader", description="Automated stock trading bot")
     p.add_argument("-c", "--config", default="config.yaml")
@@ -160,6 +184,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("kill", help="turn on the kill switch (stop all orders)").set_defaults(fn=cmd_kill)
     sub.add_parser("resume", help="turn off the kill switch").set_defaults(fn=cmd_resume)
     sub.add_parser("webull-login", help="one-time Webull login (MFA)").set_defaults(fn=cmd_webull_login)
+
+    w = sub.add_parser("serve", help="start the web dashboard / API for the browser and Android app")
+    w.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to allow your phone on the same network")
+    w.add_argument("--port", type=int, default=8000)
+    w.add_argument("--start-bot", action="store_true", help="start the trading loop immediately")
+    w.add_argument("--allow-origin", action="append", default=[], help="extra CORS origin (repeatable)")
+    w.set_defaults(fn=cmd_serve)
 
     args = p.parse_args(argv)
     cfg = load_config(args.config)

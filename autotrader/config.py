@@ -1,6 +1,7 @@
 """Configuration loading."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -53,8 +54,37 @@ def load_config(path: str | os.PathLike = "config.yaml") -> dict:
     p = Path(path)
     user = yaml.safe_load(p.read_text()) if p.exists() else {}
     cfg = _merge(DEFAULTS, user or {})
+    # settings changed from the web/Android app are stored separately so config.yaml keeps its comments
+    overrides = Path(cfg["state_dir"]) / "settings.json"
+    if overrides.exists():
+        cfg = _merge(cfg, filter_editable(json.loads(overrides.read_text())))
     cfg["symbols"] = [s.upper() for s in cfg["symbols"]]
     return cfg
+
+
+# Settings the web/Android app may change. Broker choice and the live-trading
+# switch are deliberately NOT here: those can only be changed on the server.
+EDITABLE = {
+    "symbols": None,
+    "strategy": {"fast", "slow"},
+    "risk": {"max_position_pct", "max_total_exposure_pct", "stop_loss_pct",
+             "max_daily_loss_pct", "max_trades_per_day", "min_cash_reserve"},
+    "loop": {"interval_minutes", "market_hours_only"},
+}
+
+
+def filter_editable(d: dict) -> dict:
+    out: dict = {}
+    for k, allowed in EDITABLE.items():
+        if k not in d:
+            continue
+        if allowed is None:
+            out[k] = d[k]
+        elif isinstance(d[k], dict):
+            sub = {kk: vv for kk, vv in d[k].items() if kk in allowed}
+            if sub:
+                out[k] = sub
+    return out
 
 
 def live_orders_enabled(cfg: dict) -> bool:

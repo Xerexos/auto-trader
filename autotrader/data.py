@@ -42,6 +42,7 @@ def get_history(symbol: str, data_cfg: dict, start: str | None = None, end: str 
 
 
 def get_latest_price(symbol: str, data_cfg: dict) -> float:
-    df = get_history(symbol, data_cfg,
-                     start=(date.today() - timedelta(days=10)).isoformat())
+    # CSV files may be old/offline data: use their last row rather than "the last 10 days"
+    start = "1900-01-01" if data_cfg.get("source") == "csv" else (date.today() - timedelta(days=10)).isoformat()
+    df = get_history(symbol, data_cfg, start=start)
     return float(df["Close"].iloc[-1])

@@ -1,0 +1,458 @@
+/* auto-trader dashboard: plain JavaScript, no build step.
+ * Works when served by `python -m autotrader serve` (same origin) and inside
+ * the Android app (where the user enters the server address). */
+(() => {
+  "use strict";
+
+  // ---------------------------------------------------------------- state
+  const store = {
+    get server() { return localStorage.getItem("at_server") || ""; },
+    set server(v) { v ? localStorage.setItem("at_server", v) : localStorage.removeItem("at_server"); },
+    get token() { return localStorage.getItem("at_token") || ""; },
+    set token(v) { v ? localStorage.setItem("at_token", v) : localStorage.removeItem("at_token"); },
+  };
+  let sameOrigin = false;
+  let current = "dashboard";
+  let refreshTimer = null;
+  let lastStatus = null;
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const money = (v, sign = false) => v == null || isNaN(v) ? "—" :
+    (sign && v > 0 ? "+" : v < 0 ? "−" : "") + "$" + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const pct = (v, sign = true) => v == null || isNaN(v) ? "—" : (sign && v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "%";
+  const cls = (v) => v > 0 ? "up" : v < 0 ? "down" : "";
+  const qty = (v) => Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 });
+  const when = (iso) => {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    return isNaN(d) ? iso : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  };
+
+  function toast(msg, err = false) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.className = "toast" + (err ? " err" : "");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => t.classList.add("hidden"), 3500);
+  }
+
+  // ---------------------------------------------------------------- api
+  function base() { return sameOrigin ? "" : store.server.replace(/\/+$/, ""); }
+
+  async function api(path, opts = {}) {
+    const headers = { Authorization: "Bearer " + store.token };
+    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    let res;
+    try {
+      res = await fetch(base() + path, {
+        method: opts.method || "GET", headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+    } catch (e) {
+      throw new Error("Can't reach the server. Is it running, and is this device on the same network?");
+    }
+    if (res.status === 401) { showLogin("Your access token was rejected. Please sign in again."); throw new Error("Unauthorized"); }
+    let data = null;
+    try { data = await res.json(); } catch { /* empty */ }
+    if (!res.ok) throw new Error((data && (data.detail || data.message)) || `Request failed (${res.status})`);
+    return data;
+  }
+
+  // ---------------------------------------------------------------- login
+  async function detectSameOrigin() {
+    if (!/^https?:$/.test(location.protocol)) return false;
+    try {
+      const r = await fetch("api/health", { cache: "no-store" });
+      if (!r.ok) return false;
+      const j = await r.json();
+      return j && j.app === "auto-trader";
+    } catch { return false; }
+  }
+
+  function showLogin(msg = "") {
+    stopRefresh();
+    $("app").classList.add("hidden");
+    $("login").classList.remove("hidden");
+    $("server-row").classList.toggle("hidden", sameOrigin);
+    $("server-url").required = !sameOrigin;
+    $("server-url").value = store.server;
+    $("login-error").textContent = msg;
+  }
+
+  $("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = e.submitter || e.target.querySelector("button");
+    btn.disabled = true;
+    $("login-error").textContent = "";
+    let server = $("server-url").value.trim();
+    if (!sameOrigin) {
+      if (!/^https?:\/\//i.test(server)) server = "http://" + server;
+      store.server = server;
+    }
+    store.token = $("token").value.trim();
+    try {
+      const h = await fetch(base() + "/api/health").then((r) => r.json()).catch(() => null);
+      if (!h || h.app !== "auto-trader") throw new Error("No auto-trader server answered at that address.");
+      await api("/api/status");
+      $("token").value = "";
+      startApp();
+    } catch (err) {
+      if (err.message !== "Unauthorized") $("login-error").textContent = err.message;
+      else $("login-error").textContent = "That access token isn't right.";
+    } finally { btn.disabled = false; }
+  });
+
+  $("btn-logout").addEventListener("click", () => {
+    store.token = "";
+    showLogin("Disconnected.");
+  });
+
+  // ---------------------------------------------------------------- nav
+  const ICONS = {
+    dashboard: '<path d="M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z" fill="currentColor"/>',
+    trades: '<path d="M7 7h11l-3-3m3 13H6l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    backtest: '<path d="M3 3v18h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m7 14 4-4 3 3 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    settings: '<path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" fill="none" stroke="currentColor" stroke-width="1.6"/>',
+    logs: '<path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  };
+  const VIEWS = [["dashboard", "Dashboard"], ["trades", "Trades"], ["backtest", "Backtest"], ["settings", "Settings"], ["logs", "Logs"]];
+
+  function buildTabs() {
+    for (const navId of ["tabs-top", "tabs-bottom"]) {
+      const nav = $(navId);
+      nav.innerHTML = VIEWS.map(([k, label]) =>
+        `<button data-goto="${k}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>${label}</button>`).join("");
+    }
+    document.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-goto]");
+      if (b) { e.preventDefault(); go(b.dataset.goto); }
+    });
+  }
+
+  function go(view) {
+    current = view;
+    if (location.hash !== "#" + view) history.replaceState(null, "", "#" + view);
+    document.querySelectorAll(".view").forEach((s) => s.classList.toggle("hidden", s.dataset.view !== view));
+    document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.goto === view));
+    window.scrollTo(0, 0);
+    ({ dashboard: loadDashboard, trades: loadTrades, settings: loadSettings, logs: loadLogs, backtest: initBacktest }[view] || (() => {}))();
+  }
+
+  // ---------------------------------------------------------------- dashboard
+  function renderBadges(s) {
+    const mb = $("mode-badge");
+    mb.textContent = s.mode === "LIVE" ? "LIVE · REAL MONEY" : s.mode;
+    mb.className = "badge " + ({ PAPER: "paper", "DRY-RUN": "dry", LIVE: "live" }[s.mode] || "");
+    mb.title = { PAPER: "Simulated trading: no real money", "DRY-RUN": "Orders are logged but NOT sent to your broker", LIVE: "Real orders with real money" }[s.mode] || "";
+    $("market-badge").textContent = s.market_open ? "Market open" : "Market closed";
+  }
+
+  async function loadDashboard(fresh = false) {
+    let s;
+    try { s = await api("/api/status" + (fresh ? "?fresh=true" : "")); }
+    catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); return; }
+    lastStatus = s;
+    renderBadges(s);
+
+    const banner = $("banner");
+    if (s.kill_switch) { banner.className = "banner danger"; banner.textContent = "Kill switch is ON: no orders will be placed until you resume trading."; }
+    else if (s.broker_error) { banner.className = "banner warn"; banner.textContent = "Couldn't read your broker account: " + s.broker_error; }
+    else if (s.last_error) { banner.className = "banner warn"; banner.textContent = "Last check failed: " + s.last_error; }
+    else if (s.day && s.day.halted) { banner.className = "banner warn"; banner.textContent = "Daily loss limit reached: new buys are paused until tomorrow."; }
+    else if (s.mode === "DRY-RUN") { banner.className = "banner warn"; banner.textContent = `DRY-RUN: the bot reads your ${s.broker} account but does not send orders.`; }
+    else banner.className = "banner hidden";
+
+    const invested = (s.positions || []).reduce((a, p) => a + (p.value || 0), 0);
+    const unreal = (s.positions || []).reduce((a, p) => a + (p.pnl || 0), 0);
+    $("equity").textContent = money(s.equity);
+    $("day-pnl").innerHTML = s.day_pnl != null
+      ? `<span class="${cls(s.day_pnl)}">${esc(money(s.day_pnl, true))}</span> today` : "Today: —";
+    $("cash").textContent = money(s.cash);
+    $("broker-name").textContent = "Broker: " + ({ paper: "Paper simulator", public: "Public.com", robinhood: "Robinhood", webull: "Webull" }[s.broker] || s.broker);
+    $("invested").textContent = money(invested);
+    $("unreal").innerHTML = s.positions && s.positions.length
+      ? `<span class="${cls(unreal)}">${esc(money(unreal, true))}</span> unrealized` : "Nothing invested";
+
+    // bot controls
+    $("bot-state").innerHTML = `<span class="dot ${s.bot_running ? "on" : ""}"></span>${s.bot_running ? "Running" : "Stopped"}`;
+    const times = [];
+    if (s.last_cycle) times.push("Last check " + when(s.last_cycle));
+    if (s.bot_running && s.next_cycle) times.push("next " + when(s.next_cycle));
+    $("bot-times").textContent = times.join(" · ") || "Hasn't run yet.";
+    const tb = $("btn-toggle-bot");
+    tb.textContent = s.bot_running ? "Stop bot" : "Start bot";
+    tb.className = "btn " + (s.bot_running ? "" : "primary");
+
+    const kb = $("btn-kill");
+    kb.textContent = s.kill_switch ? "Resume trading" : "Stop all trading";
+    kb.className = "btn danger" + (s.kill_switch ? " on" : "");
+    $("kill-state").textContent = s.kill_switch ? "ON: no orders will be placed." : "Off: the bot may place orders.";
+
+    // positions
+    const rows = (s.positions || []).map((p) => `<tr>
+      <td class="sym">${esc(p.symbol)}</td><td class="num">${esc(qty(p.qty))}</td>
+      <td class="num hide-sm">${esc(money(p.avg_cost))}</td><td class="num hide-sm">${esc(money(p.price))}</td>
+      <td class="num">${esc(money(p.value))}</td>
+      <td class="num ${cls(p.pnl)}">${esc(money(p.pnl, true))}<br><span class="small">${esc(pct(p.pnl_pct))}</span></td></tr>`);
+    $("positions-table").querySelector("tbody").innerHTML = rows.join("");
+    $("positions-table").classList.toggle("hidden", !rows.length);
+    $("no-positions").classList.toggle("hidden", !!rows.length);
+
+    loadRecentTrades();
+  }
+
+  async function loadRecentTrades() {
+    try {
+      const { trades } = await api("/api/trades?limit=5");
+      $("recent-trades").innerHTML = trades.length ? trades.map((t) => `<li>
+        <div><span class="${t.side === "BUY" ? "side-buy" : "side-sell"}">${esc(t.side)}</span> <b>${esc(t.symbol)}</b> × ${esc(qty(t.qty))}
+        <div class="meta">${esc(when(t.time))} · ${esc(t.reason.replace(/_/g, " "))}</div></div>
+        <div style="text-align:right">${esc(money(+t.price))}<div class="meta">${esc(t.mode)}</div></div></li>`).join("")
+        : '<li class="muted">No trades yet.</li>';
+    } catch { /* shown elsewhere */ }
+  }
+
+  async function action(btn, path, okMsg, confirmMsg) {
+    if (confirmMsg && !confirm(confirmMsg)) return;
+    btn.disabled = true;
+    try { await api(path, { method: "POST" }); if (okMsg) toast(okMsg); await loadDashboard(true); }
+    catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); }
+    finally { btn.disabled = false; }
+  }
+
+  $("btn-toggle-bot").addEventListener("click", (e) => {
+    const running = lastStatus && lastStatus.bot_running;
+    const live = lastStatus && lastStatus.mode === "LIVE";
+    action(e.currentTarget, running ? "/api/bot/stop" : "/api/bot/start",
+      running ? "Bot stopped." : "Bot started.",
+      !running && live ? "LIVE mode: the bot will place REAL orders with real money. Start it?" : null);
+  });
+  $("btn-run-once").addEventListener("click", (e) => {
+    const live = lastStatus && lastStatus.mode === "LIVE";
+    action(e.currentTarget, "/api/bot/run-once", "Check finished. See Trades and Logs for details.",
+      live ? "LIVE mode: this may place REAL orders now. Continue?" : null);
+  });
+  $("btn-kill").addEventListener("click", (e) => {
+    const on = lastStatus && lastStatus.kill_switch;
+    action(e.currentTarget, on ? "/api/resume" : "/api/kill",
+      on ? "Trading resumed." : "Kill switch ON: all trading stopped.",
+      on ? "Allow the bot to place orders again?" : null);
+  });
+  $("btn-refresh").addEventListener("click", () => loadDashboard(true));
+
+  // ---------------------------------------------------------------- trades
+  async function loadTrades() {
+    try {
+      const { trades } = await api("/api/trades?limit=500");
+      $("trades-table").querySelector("tbody").innerHTML = trades.map((t) => `<tr>
+        <td>${esc(when(t.time))}</td><td class="sym">${esc(t.symbol)}</td>
+        <td class="${t.side === "BUY" ? "side-buy" : "side-sell"}">${esc(t.side)}</td>
+        <td class="num">${esc(qty(t.qty))}</td><td class="num">${esc(money(+t.price))}</td>
+        <td>${esc(t.reason.replace(/_/g, " "))}</td>
+        <td><span class="badge ${t.mode === "PAPER" ? "paper" : t.mode === "LIVE" ? "live" : "dry"}">${esc(t.mode)}</span></td>
+        <td>${esc(t.status)}</td></tr>`).join("");
+      $("trades-table").classList.toggle("hidden", !trades.length);
+      $("no-trades").classList.toggle("hidden", !!trades.length);
+    } catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); }
+  }
+
+  // ---------------------------------------------------------------- logs
+  async function loadLogs() {
+    try {
+      const { lines } = await api("/api/logs?lines=300");
+      $("logs").innerHTML = lines.length ? lines.map((l) =>
+        `<span class="${/ (ERROR|CRITICAL) /.test(l) ? "e" : / WARNING /.test(l) ? "w" : ""}">${esc(l)}</span>`).join("\n")
+        : '<span class="muted">Nothing logged since the server started.</span>';
+      $("logs").scrollTop = $("logs").scrollHeight;
+    } catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); }
+  }
+  $("btn-logs-refresh").addEventListener("click", loadLogs);
+
+  // ---------------------------------------------------------------- settings
+  const RISK = ["max_position_pct", "max_total_exposure_pct", "stop_loss_pct", "max_daily_loss_pct", "max_trades_per_day", "min_cash_reserve"];
+
+  async function loadSettings() {
+    try {
+      const s = await api("/api/settings");
+      const ed = s.editable;
+      $("s-symbols").value = (ed.symbols || []).join(" ");
+      $("s-fast").value = ed.strategy?.fast ?? "";
+      $("s-slow").value = ed.strategy?.slow ?? "";
+      for (const k of RISK) {
+        const el = $("s-" + k), v = ed.risk?.[k];
+        el.value = v == null ? "" : el.hasAttribute("data-pct") ? +(v * 100).toFixed(4) : v;
+      }
+      $("s-interval_minutes").value = ed.loop?.interval_minutes ?? "";
+      $("s-market_hours_only").checked = !!ed.loop?.market_hours_only;
+      const ro = s.readonly;
+      const brokerName = { paper: "Paper simulator", public: "Public.com", robinhood: "Robinhood", webull: "Webull" }[ro.broker] || ro.broker;
+      $("s-readonly").innerHTML = `<dt>Broker</dt><dd>${esc(brokerName)}</dd><dt>Mode</dt><dd>${esc(ro.mode)}</dd>` +
+        (ro.broker === "webull" ? `<dt>Webull paper account</dt><dd>${ro.webull_paper ? "Yes" : "No"}</dd>` : "");
+      $("conn-info").textContent = sameOrigin ? "Connected to this server." : "Connected to " + store.server;
+    } catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); }
+  }
+
+  $("settings-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("settings-msg");
+    const risk = {};
+    for (const k of RISK) {
+      const el = $("s-" + k);
+      if (el.value === "") continue;
+      risk[k] = el.hasAttribute("data-pct") ? +el.value / 100 : +el.value;
+    }
+    const body = {
+      symbols: $("s-symbols").value.split(/[\s,]+/).filter(Boolean),
+      strategy: { fast: +$("s-fast").value, slow: +$("s-slow").value },
+      risk,
+      loop: { interval_minutes: +$("s-interval_minutes").value, market_hours_only: $("s-market_hours_only").checked },
+    };
+    msg.textContent = "Saving…"; msg.className = "small muted";
+    try { await api("/api/settings", { method: "PUT", body }); msg.textContent = "Saved."; msg.className = "small up"; loadSettings(); }
+    catch (err) { msg.textContent = err.message; msg.className = "small down"; }
+  });
+
+  // ---------------------------------------------------------------- backtest
+  let btInit = false;
+  async function initBacktest() {
+    if (btInit) return;
+    btInit = true;
+    try {
+      const s = await api("/api/settings");
+      $("bt-symbols").value = (s.editable.symbols || []).join(" ");
+      $("bt-fast").value = s.editable.strategy?.fast ?? 20;
+      $("bt-slow").value = s.editable.strategy?.slow ?? 50;
+      $("bt-start").value = "2018-01-01";
+    } catch { btInit = false; }
+  }
+
+  let chartData = null;
+  $("bt-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("bt-run");
+    btn.disabled = true; btn.textContent = "Running…";
+    $("bt-error").textContent = "";
+    try {
+      const body = {
+        symbols: $("bt-symbols").value.split(/[\s,]+/).filter(Boolean),
+        start: $("bt-start").value || null, end: $("bt-end").value || null,
+        fast: +$("bt-fast").value || null, slow: +$("bt-slow").value || null,
+      };
+      const r = await api("/api/backtest", { method: "POST", body });
+      const p = r.portfolio, b = r.buy_and_hold;
+      $("bt-ret").innerHTML = `<span class="${cls(p.total_return_pct)}">${esc(pct(p.total_return_pct))}</span>`;
+      $("bt-ret-sub").textContent = `${pct(p.cagr_pct)} / yr · max drop ${pct(p.max_drawdown_pct, false)}`;
+      $("bt-bh").innerHTML = `<span class="${cls(b.total_return_pct)}">${esc(pct(b.total_return_pct))}</span>`;
+      $("bt-bh-sub").textContent = `${pct(b.cagr_pct)} / yr · max drop ${pct(b.max_drawdown_pct, false)}`;
+      $("bt-trades").textContent = `${p.trades} / ${p.win_rate_pct == null ? "—" : p.win_rate_pct + "%"}`;
+      $("bt-sharpe").textContent = `Sharpe ${p.sharpe} (buy & hold ${b.sharpe}) · ${p.start} → ${p.end}`;
+      $("bt-symbols-table").querySelector("tbody").innerHTML = Object.entries(r.per_symbol).map(([s, m]) => `<tr>
+        <td class="sym">${esc(s)}</td><td class="num ${cls(m.total_return_pct)}">${esc(pct(m.total_return_pct))}</td>
+        <td class="num">${esc(pct(m.max_drawdown_pct, false))}</td><td class="num">${esc(m.trades)}</td>
+        <td class="num">${m.win_rate_pct == null ? "—" : esc(m.win_rate_pct) + "%"}</td></tr>`).join("");
+      if (Object.keys(r.skipped || {}).length) $("bt-error").textContent = "Skipped (no data): " + Object.keys(r.skipped).join(", ");
+      $("bt-results").classList.remove("hidden");
+      chartData = r.equity;
+      drawChart();
+    } catch (err) { if (err.message !== "Unauthorized") $("bt-error").textContent = err.message; }
+    finally { btn.disabled = false; btn.textContent = "Run backtest"; }
+  });
+
+  function drawChart(hoverX = null) {
+    const cv = $("bt-chart");
+    if (!chartData || !cv.offsetWidth) return;
+    const dpr = window.devicePixelRatio || 1;
+    const W = cv.offsetWidth, H = cv.offsetHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    const c = cv.getContext("2d");
+    c.scale(dpr, dpr);
+    c.clearRect(0, 0, W, H);
+    const pad = { l: 62, r: 12, t: 10, b: 26 };
+    const vals = chartData.flatMap((d) => [d.value, d.bh]).filter((v) => v != null);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    const span = hi - lo || 1; lo -= span * 0.05; hi += span * 0.05;
+    const n = chartData.length;
+    const x = (i) => pad.l + (i / Math.max(n - 1, 1)) * (W - pad.l - pad.r);
+    const y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
+
+    // grid + y labels
+    c.font = "11px system-ui, sans-serif"; c.fillStyle = "#8b97ad"; c.strokeStyle = "rgba(36,48,73,.8)"; c.lineWidth = 1;
+    c.textAlign = "right"; c.textBaseline = "middle";
+    for (let k = 0; k <= 4; k++) {
+      const v = lo + (k / 4) * (hi - lo), yy = Math.round(y(v)) + .5;
+      c.beginPath(); c.moveTo(pad.l, yy); c.lineTo(W - pad.r, yy); c.stroke();
+      c.fillText("$" + (v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : Math.round(v / 1000) + "k"), pad.l - 8, yy);
+    }
+    // x labels (years)
+    c.textAlign = "center"; c.textBaseline = "top";
+    let lastYear = null, lastX = -1e9;
+    chartData.forEach((d, i) => {
+      const yr = d.date.slice(0, 4);
+      if (yr !== lastYear && x(i) - lastX > 40) { c.fillText(yr, x(i), H - pad.b + 8); lastX = x(i); }
+      lastYear = yr;
+    });
+    const line = (key, color, width) => {
+      c.beginPath(); c.strokeStyle = color; c.lineWidth = width; c.lineJoin = "round";
+      chartData.forEach((d, i) => { if (d[key] == null) return; i ? c.lineTo(x(i), y(d[key])) : c.moveTo(x(i), y(d[key])); });
+      c.stroke();
+    };
+    line("bh", "#8b97ad", 1.5);
+    line("value", "#3b82f6", 2.25);
+
+    const tip = $("chart-tip");
+    if (hoverX == null) { tip.classList.add("hidden"); return; }
+    const i = Math.max(0, Math.min(n - 1, Math.round(((hoverX - pad.l) / (W - pad.l - pad.r)) * (n - 1))));
+    const d = chartData[i];
+    c.strokeStyle = "rgba(230,235,245,.35)"; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x(i), pad.t); c.lineTo(x(i), H - pad.b); c.stroke();
+    for (const [k, col] of [["value", "#3b82f6"], ["bh", "#8b97ad"]]) {
+      if (d[k] == null) continue;
+      c.fillStyle = col; c.beginPath(); c.arc(x(i), y(d[k]), 4, 0, Math.PI * 2); c.fill();
+    }
+    tip.innerHTML = `<b>${esc(d.date)}</b><br><span style="color:#3b82f6">Strategy</span> ${esc(money(d.value))}<br><span class="muted">Buy &amp; hold</span> ${esc(money(d.bh))}`;
+    tip.classList.remove("hidden");
+    const tx = x(i) + 12 + tip.offsetWidth > W ? x(i) - tip.offsetWidth - 12 : x(i) + 12;
+    tip.style.left = tx + "px"; tip.style.top = pad.t + "px";
+  }
+  const cv = $("bt-chart");
+  const hover = (e) => { const r = cv.getBoundingClientRect(); drawChart((e.touches ? e.touches[0].clientX : e.clientX) - r.left); };
+  cv.addEventListener("mousemove", hover);
+  cv.addEventListener("touchmove", hover, { passive: true });
+  cv.addEventListener("touchstart", hover, { passive: true });
+  cv.addEventListener("mouseleave", () => drawChart());
+  window.addEventListener("resize", () => drawChart());
+
+  // ---------------------------------------------------------------- refresh
+  function startRefresh() {
+    stopRefresh();
+    refreshTimer = setInterval(() => {
+      if (document.hidden) return;
+      if (current === "dashboard") loadDashboard();
+      else if (current === "logs") loadLogs();
+    }, 15000);
+  }
+  function stopRefresh() { if (refreshTimer) clearInterval(refreshTimer); refreshTimer = null; }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && current === "dashboard" && store.token) loadDashboard(); });
+
+  function startApp() {
+    $("login").classList.add("hidden");
+    $("app").classList.remove("hidden");
+    const v = location.hash.slice(1);
+    go(VIEWS.some(([k]) => k === v) ? v : "dashboard");
+    startRefresh();
+  }
+
+  // ---------------------------------------------------------------- boot
+  buildTabs();
+  if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+  (async () => {
+    sameOrigin = await detectSameOrigin();
+    if (!sameOrigin && !store.server) return showLogin();
+    if (!store.token) return showLogin();
+    try { await api("/api/settings"); startApp(); }
+    catch { showLogin(); }
+  })();
+})();

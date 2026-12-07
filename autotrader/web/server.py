@@ -1,0 +1,376 @@
+"""Web API + dashboard for auto-trader.
+
+Run:  python -m autotrader serve            (http://127.0.0.1:8000, this computer only)
+      python -m autotrader serve --host 0.0.0.0   (reachable from your phone on the same Wi-Fi)
+
+Every /api route except /api/health needs the access token
+(Authorization: Bearer <token>). The token comes from AUTOTRADER_WEB_TOKEN or is
+generated on first start and saved to state/web_token.txt.
+"""
+from __future__ import annotations
+
+import csv
+import hmac
+import json
+import logging
+import math
+import os
+import secrets
+import threading
+import time
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from autotrader.config import filter_editable, live_orders_enabled, load_config, orders_allowed
+
+log = logging.getLogger("autotrader")
+STATIC = Path(__file__).parent / "static"
+
+# Origins used by the Android (Capacitor) app's WebView.
+APP_ORIGINS = ["https://localhost", "http://localhost", "capacitor://localhost"]
+
+
+def get_token(state_dir: str | Path) -> str:
+    env = os.getenv("AUTOTRADER_WEB_TOKEN")
+    if env:
+        return env
+    path = Path(state_dir) / "web_token.txt"
+    if path.exists():
+        return path.read_text().strip()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tok = secrets.token_urlsafe(18)
+    path.write_text(tok)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return tok
+
+
+class MemoryLog(logging.Handler):
+    """Keeps the last N log lines for the Logs screen."""
+
+    def __init__(self, n: int = 500):
+        super().__init__()
+        self.lines: deque[str] = deque(maxlen=n)
+        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+
+    def emit(self, record):
+        self.lines.append(self.format(record))
+
+
+class Bot:
+    """Runs the trading engine in a background thread."""
+
+    def __init__(self, config_path: str):
+        self.config_path = config_path
+        self.lock = threading.RLock()
+        self.thread: threading.Thread | None = None
+        self.stop_event = threading.Event()
+        self.engine = None
+        self.last_cycle: str | None = None
+        self.last_error: str | None = None
+        self.next_cycle: float | None = None
+
+    def cfg(self) -> dict:
+        return load_config(self.config_path)
+
+    def _engine(self):
+        from autotrader.cli import _build_engine
+        if self.engine is None:
+            self.engine = _build_engine(self.cfg())
+        return self.engine
+
+    def reload(self) -> None:
+        """Rebuild the engine so new settings take effect."""
+        with self.lock:
+            self.engine = None
+
+    @property
+    def running(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def run_once(self) -> None:
+        with self.lock:
+            eng = self._engine()
+            try:
+                eng.run_cycle()
+                self.last_error = None
+            except Exception as e:
+                self.last_error = str(e)
+                log.exception("Cycle failed")
+                raise
+            finally:
+                self.last_cycle = datetime.now().isoformat(timespec="seconds")
+
+    def _loop(self) -> None:
+        from autotrader.engine import market_open
+        log.info("Bot started.")
+        while not self.stop_event.is_set():
+            cfg = self.cfg()
+            if not cfg["loop"].get("market_hours_only", True) or market_open():
+                try:
+                    self.run_once()
+                except Exception:
+                    pass
+            else:
+                log.info("Market closed; waiting.")
+            wait = float(cfg["loop"]["interval_minutes"]) * 60
+            self.next_cycle = time.time() + wait
+            self.stop_event.wait(wait)
+        self.next_cycle = None
+        log.info("Bot stopped.")
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self.stop_event.clear()
+        self.thread = threading.Thread(target=self._loop, name="autotrader-bot", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        if self.thread:
+            self.thread.join(timeout=5)
+
+
+class BacktestRequest(BaseModel):
+    symbols: list[str] | None = None
+    start: str | None = None
+    end: str | None = None
+    fast: int | None = Field(None, ge=1)
+    slow: int | None = Field(None, ge=2)
+
+
+def _num(x):
+    return None if x is None or (isinstance(x, float) and (math.isnan(x) or math.isinf(x))) else x
+
+
+def mode_of(cfg: dict) -> str:
+    if live_orders_enabled(cfg):
+        return "LIVE"
+    if orders_allowed(cfg):
+        return "PAPER"
+    return "DRY-RUN"
+
+
+def create_app(config_path: str = "config.yaml", token: str | None = None,
+               extra_origins: list[str] | None = None) -> FastAPI:
+    cfg0 = load_config(config_path)
+    token = token or get_token(cfg0["state_dir"])
+    bot = Bot(config_path)
+    mem = MemoryLog()
+    logging.getLogger("autotrader").addHandler(mem)
+    logging.getLogger("autotrader").setLevel(logging.INFO)
+
+    app = FastAPI(title="auto-trader", docs_url=None, redoc_url=None)
+    app.state.bot = bot
+    app.state.token = token
+    app.add_middleware(CORSMiddleware, allow_origins=APP_ORIGINS + (extra_origins or []),
+                       allow_methods=["GET", "POST", "PUT"], allow_headers=["Authorization", "Content-Type"])
+
+    def auth(request: Request) -> None:
+        h = request.headers.get("authorization", "")
+        given = h[7:] if h.lower().startswith("bearer ") else ""
+        if not given or not hmac.compare_digest(given.encode(), token.encode()):
+            raise HTTPException(401, "Invalid or missing access token")
+
+    A = [Depends(auth)]
+    status_cache: dict = {"t": 0.0, "data": None}
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "app": "auto-trader"}
+
+    @app.get("/api/status", dependencies=A)
+    def status(fresh: bool = False):
+        if not fresh and status_cache["data"] and time.time() - status_cache["t"] < 10:
+            data = dict(status_cache["data"])
+        else:
+            data = _status()
+            status_cache.update(t=time.time(), data=data)
+        data.update(bot_running=bot.running, last_cycle=bot.last_cycle, last_error=bot.last_error,
+                    next_cycle=datetime.fromtimestamp(bot.next_cycle).isoformat(timespec="seconds")
+                    if bot.next_cycle else None,
+                    kill_switch=Path(bot.cfg()["kill_switch_file"]).exists())
+        return data
+
+    def _status() -> dict:
+        from autotrader.engine import market_open
+        cfg = bot.cfg()
+        out = {"broker": cfg["broker"], "mode": mode_of(cfg), "symbols": cfg["symbols"],
+               "strategy": cfg["strategy"], "market_open": market_open(), "positions": [],
+               "cash": None, "equity": None, "broker_error": None}
+        try:
+            with bot.lock:
+                broker = bot._engine().broker
+                if hasattr(broker, "clear_price_cache"):
+                    broker.clear_price_cache()
+                cash = broker.get_cash()
+                equity = cash
+                for s, p in broker.get_positions().items():
+                    px = broker.get_price(s)
+                    val = p.qty * px
+                    equity += val
+                    out["positions"].append({
+                        "symbol": s, "qty": p.qty, "avg_cost": round(p.avg_cost, 4), "price": round(px, 4),
+                        "value": round(val, 2),
+                        "pnl": round((px - p.avg_cost) * p.qty, 2) if p.avg_cost else None,
+                        "pnl_pct": round((px / p.avg_cost - 1) * 100, 2) if p.avg_cost else None})
+            out["cash"], out["equity"] = round(cash, 2), round(equity, 2)
+            day_file = Path(cfg["state_dir"]) / "risk_day.json"
+            if day_file.exists():
+                day = json.loads(day_file.read_text())
+                out["day"] = day
+                if day.get("start_equity"):
+                    out["day_pnl"] = round(equity - day["start_equity"], 2)
+        except Exception as e:
+            out["broker_error"] = str(e)
+        return out
+
+    @app.get("/api/trades", dependencies=A)
+    def trades(limit: int = 200):
+        path = Path(bot.cfg()["log_dir"]) / "trades.csv"
+        if not path.exists():
+            return {"trades": []}
+        with path.open() as f:
+            rows = list(csv.DictReader(f))
+        return {"trades": list(reversed(rows))[:limit]}
+
+    @app.get("/api/logs", dependencies=A)
+    def logs(lines: int = 200):
+        return {"lines": list(mem.lines)[-lines:]}
+
+    @app.post("/api/bot/start", dependencies=A)
+    def bot_start():
+        bot.start()
+        return {"bot_running": True}
+
+    @app.post("/api/bot/stop", dependencies=A)
+    def bot_stop():
+        bot.stop()
+        return {"bot_running": bot.running}
+
+    @app.post("/api/bot/run-once", dependencies=A)
+    def bot_run_once():
+        try:
+            bot.run_once()
+        except Exception as e:
+            raise HTTPException(500, f"Cycle failed: {e}")
+        status_cache["t"] = 0
+        return {"ok": True, "last_cycle": bot.last_cycle}
+
+    @app.post("/api/kill", dependencies=A)
+    def kill():
+        Path(bot.cfg()["kill_switch_file"]).write_text("Trading halted from the app.\n")
+        log.warning("Kill switch turned ON from the app.")
+        return {"kill_switch": True}
+
+    @app.post("/api/resume", dependencies=A)
+    def resume():
+        Path(bot.cfg()["kill_switch_file"]).unlink(missing_ok=True)
+        log.info("Kill switch turned off from the app.")
+        return {"kill_switch": False}
+
+    @app.get("/api/settings", dependencies=A)
+    def get_settings():
+        cfg = bot.cfg()
+        return {"editable": filter_editable(cfg),
+                "readonly": {"broker": cfg["broker"], "mode": mode_of(cfg),
+                             "live_trading": cfg["live_trading"],
+                             "webull_paper": cfg["webull"].get("paper", True)}}
+
+    @app.put("/api/settings", dependencies=A)
+    def put_settings(body: dict):
+        clean = filter_editable(body)
+        if "symbols" in clean:
+            syms = [str(s).strip().upper() for s in clean["symbols"] if str(s).strip()]
+            if not syms or not all(s.replace(".", "").replace("-", "").isalnum() and len(s) <= 10 for s in syms):
+                raise HTTPException(400, "Symbols must be ticker symbols like AAPL, BRK.B")
+            clean["symbols"] = syms
+        st = clean.get("strategy", {})
+        cur = bot.cfg()["strategy"]
+        if int(st.get("fast", cur["fast"])) >= int(st.get("slow", cur["slow"])):
+            raise HTTPException(400, "Fast average must be shorter than slow average")
+        for k, v in clean.get("risk", {}).items():
+            if not isinstance(v, (int, float)) or v < 0:
+                raise HTTPException(400, f"{k} must be a non-negative number")
+            if k.endswith("_pct") and v > 1:
+                raise HTTPException(400, f"{k} is a fraction (0.05 = 5%)")
+        path = Path(bot.cfg()["state_dir"]) / "settings.json"
+        existing = json.loads(path.read_text()) if path.exists() else {}
+        from autotrader.config import _merge
+        merged = _merge(existing, clean)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(merged, indent=2))
+        bot.reload()
+        status_cache["t"] = 0
+        log.info("Settings updated from the app: %s", clean)
+        return get_settings()
+
+    @app.post("/api/backtest", dependencies=A)
+    def backtest(req: BacktestRequest):
+        from autotrader.backtest import run_backtest
+        from autotrader.data import get_history
+        from autotrader.strategies import build_strategy
+
+        cfg = bot.cfg()
+        strat_cfg = dict(cfg["strategy"])
+        if req.fast:
+            strat_cfg["fast"] = req.fast
+        if req.slow:
+            strat_cfg["slow"] = req.slow
+        try:
+            strategy = build_strategy(strat_cfg)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        symbols = [s.upper() for s in (req.symbols or cfg["symbols"])][:20]
+        start = req.start or cfg["backtest"]["start"]
+        histories, skipped = {}, {}
+        for s in symbols:
+            try:
+                histories[s] = get_history(s, cfg["data"], start=start, end=req.end or cfg["backtest"]["end"])
+            except Exception as e:
+                skipped[s] = str(e)
+        if not histories:
+            raise HTTPException(400, f"No price data loaded: {skipped}")
+        res = run_backtest(histories, strategy, cfg)
+        eq = res["equity"]
+        step = max(1, len(eq) // 400)
+        idx = list(range(0, len(eq), step))
+        if idx[-1] != len(eq) - 1:
+            idx.append(len(eq) - 1)
+        bh = _buy_hold_curve(histories, cfg, res["sleeve_weight"])
+        return {
+            "strategy": strat_cfg, "skipped": skipped,
+            "portfolio": res["portfolio"], "buy_and_hold": res["buy_and_hold"],
+            "per_symbol": res["per_symbol"],
+            "equity": [{"date": eq.index[i].date().isoformat(), "value": round(float(eq.iloc[i]), 2),
+                        "bh": _num(round(float(bh.iloc[i]), 2))} for i in idx],
+            "trades": [{"date": t.date.date().isoformat(), "symbol": t.symbol, "side": t.side,
+                        "qty": t.qty, "price": round(t.price, 2), "reason": t.reason}
+                       for t in res["trades"][-300:]][::-1],
+        }
+
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    app.mount("/", StaticFiles(directory=STATIC), name="static")
+    return app
+
+
+def _buy_hold_curve(histories, cfg, weight):
+    import pandas as pd
+    initial = float(cfg["paper"]["starting_cash"])
+    n = len(histories)
+    curves = pd.concat([(b["Close"] / b["Close"].iloc[0]) * initial * weight for b in histories.values()],
+                       axis=1).ffill().bfill().sum(axis=1)
+    return curves + initial * (1 - weight * n)

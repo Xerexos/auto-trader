@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="description" content="auto-trader: automated stock trading dashboard">
+<title>auto-trader</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ LOGIN ============ -->
+<section id="login" class="login hidden">
+  <div class="login-card">
+    <img src="icons/icon-192.png" alt="" class="login-logo">
+    <h1>auto-trader</h1>
+    <p class="muted">Connect to the computer that runs your trading bot.</p>
+    <form id="login-form">
+      <label id="server-row">Server address
+        <input id="server-url" type="url" inputmode="url" placeholder="http://192.168.1.20:8000" autocomplete="url">
+        <small class="muted">Shown when you start <code>python -m autotrader serve</code>.</small>
+      </label>
+      <label>Access token
+        <input id="token" type="password" autocomplete="current-password" required placeholder="Paste the access token">
+      </label>
+      <button class="btn primary" type="submit">Connect</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </div>
+</section>
+
+<!-- ============ APP ============ -->
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div class="brand"><img src="icons/icon-192.png" alt=""> auto-trader</div>
+    <div class="top-badges">
+      <span id="mode-badge" class="badge">—</span>
+      <span id="market-badge" class="badge subtle">—</span>
+    </div>
+    <nav class="tabs" id="tabs-top"></nav>
+  </header>
+
+  <main>
+    <!-- DASHBOARD -->
+    <section data-view="dashboard" class="view">
+      <div id="banner" class="banner hidden" role="alert"></div>
+
+      <div class="cards">
+        <div class="card stat"><span class="label">Account value</span><span id="equity" class="value">—</span><span id="day-pnl" class="sub">—</span></div>
+        <div class="card stat"><span class="label">Cash</span><span id="cash" class="value">—</span><span id="broker-name" class="sub">—</span></div>
+        <div class="card stat"><span class="label">Invested</span><span id="invested" class="value">—</span><span id="unreal" class="sub">—</span></div>
+      </div>
+
+      <div class="card controls">
+        <div class="control-row">
+          <div>
+            <div class="label">Trading bot</div>
+            <div id="bot-state" class="bot-state">—</div>
+            <div id="bot-times" class="muted small"></div>
+          </div>
+          <div class="btn-group">
+            <button id="btn-toggle-bot" class="btn primary">Start bot</button>
+            <button id="btn-run-once" class="btn">Run one check now</button>
+          </div>
+        </div>
+        <div class="control-row kill-row">
+          <div>
+            <div class="label">Kill switch</div>
+            <div id="kill-state" class="muted small">Off: the bot may place orders.</div>
+          </div>
+          <button id="btn-kill" class="btn danger">Stop all trading</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Positions</h2><button class="btn small ghost" id="btn-refresh">Refresh</button></div>
+        <div class="table-wrap"><table class="table" id="positions-table">
+          <thead><tr><th>Symbol</th><th class="num">Shares</th><th class="num hide-sm">Avg cost</th><th class="num hide-sm">Price</th><th class="num">Value</th><th class="num">P&amp;L</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <p id="no-positions" class="muted empty hidden">No open positions.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Recent trades</h2><button class="btn small ghost" data-goto="trades">See all</button></div>
+        <ul class="trade-list" id="recent-trades"></ul>
+      </div>
+    </section>
+
+    <!-- TRADES -->
+    <section data-view="trades" class="view hidden">
+      <div class="card">
+        <div class="card-head"><h2>Trade journal</h2></div>
+        <p class="muted small">Every order decision the bot made. <b>PAPER</b> means simulated, <b>DRY-RUN</b> means logged but not sent, and <b>LIVE</b> means real money.</p>
+        <div class="table-wrap"><table class="table" id="trades-table">
+          <thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th>Reason</th><th>Mode</th><th>Status</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <p id="no-trades" class="muted empty hidden">No trades yet.</p>
+      </div>
+    </section>
+
+    <!-- BACKTEST -->
+    <section data-view="backtest" class="view hidden">
+      <div class="card">
+        <h2>Backtest</h2>
+        <p class="muted small">Replays the strategy on past prices. Past results don't guarantee future returns.</p>
+        <form id="bt-form" class="form-grid">
+          <label class="span2">Symbols <input id="bt-symbols" placeholder="SPY QQQ AAPL"></label>
+          <label>Start date <input id="bt-start" type="date"></label>
+          <label>End date <input id="bt-end" type="date"></label>
+          <label>Fast average (days) <input id="bt-fast" type="number" min="1" step="1"></label>
+          <label>Slow average (days) <input id="bt-slow" type="number" min="2" step="1"></label>
+          <button class="btn primary span2" type="submit" id="bt-run">Run backtest</button>
+        </form>
+        <p id="bt-error" class="error" role="alert"></p>
+      </div>
+      <div id="bt-results" class="hidden">
+        <div class="cards">
+          <div class="card stat"><span class="label">Strategy return</span><span id="bt-ret" class="value">—</span><span id="bt-ret-sub" class="sub"></span></div>
+          <div class="card stat"><span class="label">Buy &amp; hold return</span><span id="bt-bh" class="value">—</span><span id="bt-bh-sub" class="sub"></span></div>
+          <div class="card stat"><span class="label">Trades / win rate</span><span id="bt-trades" class="value">—</span><span id="bt-sharpe" class="sub"></span></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Account value over time</h2>
+            <div class="legend"><span class="key k-strat"></span>Strategy <span class="key k-bh"></span>Buy &amp; hold</div></div>
+          <div class="chart-wrap"><canvas id="bt-chart" aria-label="Equity curve chart" role="img"></canvas><div id="chart-tip" class="chart-tip hidden"></div></div>
+        </div>
+        <div class="card">
+          <h2>By symbol</h2>
+          <div class="table-wrap"><table class="table" id="bt-symbols-table">
+            <thead><tr><th>Symbol</th><th class="num">Return</th><th class="num">Max drawdown</th><th class="num">Trades</th><th class="num">Win rate</th></tr></thead>
+            <tbody></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section data-view="settings" class="view hidden">
+      <form id="settings-form">
+        <div class="card">
+          <h2>What to trade</h2>
+          <label>Symbols (separate with spaces or commas)<input id="s-symbols" required></label>
+          <div class="form-grid">
+            <label>Fast average (days)<input id="s-fast" type="number" min="1" step="1" required></label>
+            <label>Slow average (days)<input id="s-slow" type="number" min="2" step="1" required></label>
+          </div>
+          <p class="muted small">The bot holds a stock while its fast average price is above its slow average, and sells when it drops below.</p>
+        </div>
+        <div class="card">
+          <h2>Risk limits</h2>
+          <div class="form-grid">
+            <label>Max in one stock (%)<input id="s-max_position_pct" type="number" min="0" max="100" step="0.5" data-pct></label>
+            <label>Max invested overall (%)<input id="s-max_total_exposure_pct" type="number" min="0" max="100" step="0.5" data-pct></label>
+            <label>Stop-loss (%)<input id="s-stop_loss_pct" type="number" min="0" max="100" step="0.5" data-pct></label>
+            <label>Daily loss limit (%)<input id="s-max_daily_loss_pct" type="number" min="0" max="100" step="0.5" data-pct></label>
+            <label>Max trades per day<input id="s-max_trades_per_day" type="number" min="0" step="1"></label>
+            <label>Keep in cash ($)<input id="s-min_cash_reserve" type="number" min="0" step="1"></label>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Schedule</h2>
+          <div class="form-grid">
+            <label>Check every (minutes)<input id="s-interval_minutes" type="number" min="1" step="1"></label>
+            <label class="check"><input id="s-market_hours_only" type="checkbox"> Only during market hours</label>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Broker</h2>
+          <dl class="kv" id="s-readonly"></dl>
+          <p class="muted small">For safety, the broker and real-money trading can only be changed on the server, in <code>config.yaml</code> and <code>.env</code>.</p>
+        </div>
+        <div class="sticky-save">
+          <button class="btn primary" type="submit">Save settings</button>
+          <span id="settings-msg" class="small" role="status"></span>
+        </div>
+      </form>
+      <div class="card">
+        <h2>This device</h2>
+        <p class="muted small" id="conn-info"></p>
+        <button class="btn" id="btn-logout">Disconnect</button>
+      </div>
+    </section>
+
+    <!-- LOGS -->
+    <section data-view="logs" class="view hidden">
+      <div class="card">
+        <div class="card-head"><h2>Activity log</h2><button class="btn small ghost" id="btn-logs-refresh">Refresh</button></div>
+        <pre id="logs" class="logs"></pre>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabs bottom" id="tabs-bottom"></nav>
+</div>
+
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>
