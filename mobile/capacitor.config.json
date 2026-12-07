@@ -1,0 +1,14 @@
+{
+  "appId": "com.autotrader.app",
+  "appName": "auto-trader",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0b1220",
+    "adjustMarginsForEdgeToEdge": "force"
+  }
+}
