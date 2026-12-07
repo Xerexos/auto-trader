@@ -4,7 +4,7 @@ A small automated stock-trading bot built to be safe first. It can:
 
 - **Backtest** a strategy on historical prices and compare it with buy-and-hold.
 - **Paper trade** with a built-in simulator. This is the default and needs no account.
-- **Trade through Robinhood or Webull** using plug-in brokers. Webull's paper account is supported.
+- **Trade through Public.com, Robinhood or Webull** using plug-in brokers. Public.com uses its official API, and Webull's paper account is supported.
 - **Enforce risk limits** before every order: a position-size cap, a total-exposure cap, a stop-loss, a daily-loss halt, a cap on trades per day and a kill switch.
 - **Record every decision** in `logs/trades.csv` and `logs/autotrader.log`.
 
@@ -57,6 +57,20 @@ Set `broker:` in `config.yaml`.
 ### `paper` (default)
 This is a built-in simulator. It fills orders at the latest price plus slippage and saves your account to `state/paper_account.json`. To start over, delete that file.
 
+### `public` (Public.com — official API)
+```bash
+pip install publicdotcom-py
+# In the Public app/website go to Settings -> API and generate a secret key,
+# then put it in .env as PUBLIC_API_SECRET (optionally PUBLIC_ACCOUNT_ID)
+python -m autotrader status          # checks the connection; read-only
+```
+This adapter uses [Public's official Python SDK](https://public.com/api/docs). It trades your first **BROKERAGE** account, unless `PUBLIC_ACCOUNT_ID` names another one. It buys only with cash-only buying power, so it never uses margin. Orders are whole-share market orders, good for the day, placed during regular hours.
+
+**Things to know about Public's API:**
+- **No paper trading or sandbox.** Every order is real. Until you turn on live trading, the bot runs in **DRY-RUN** mode with Public.
+- **Rate limit:** 10 requests per second.
+- **Allowed use:** personal, non-commercial use only.
+
 ### `webull`
 ```bash
 pip install webull
@@ -72,7 +86,7 @@ pip install robin_stocks pyotp
 ```
 **Robinhood has no paper-trading mode.** Until you turn on live trading, the bot runs in **DRY-RUN** mode with Robinhood. It reads your real account and logs what it *would* do, but sends no orders.
 
-> **About these integrations.** Neither Robinhood nor Webull offers an official public API for retail stock trading through these libraries. `robin_stocks` and `webull` are community-maintained, unofficial libraries.
+> **About the Robinhood and Webull integrations.** Neither Robinhood nor Webull offers an official public API for retail stock trading through these libraries. `robin_stocks` and `webull` are community-maintained, unofficial libraries.
 > - They can stop working whenever the broker changes its private API.
 > - Automated access may go against the broker's terms of service.
 > - These adapters have not been tested against real accounts.
@@ -82,7 +96,7 @@ pip install robin_stocks pyotp
 ## Turning on real-money trading
 
 Real orders are sent **only** when all three of these are true:
-1. `broker` is `robinhood`, or `webull` with `webull.paper: false`.
+1. `broker` is `public` or `robinhood`, or `webull` with `webull.paper: false`.
 2. `live_trading: true` is set in `config.yaml`.
 3. The environment variable `AUTOTRADER_LIVE=yes` is set (in `.env`).
 
@@ -109,6 +123,6 @@ autotrader/
   backtest.py       event-driven backtester and metrics
   risk.py           risk manager (limits, daily-loss halt, kill switch)
   engine.py         live/paper trading loop and trade journal
-  brokers/          paper simulator, Robinhood, Webull
+  brokers/          paper simulator, Public.com, Robinhood, Webull
 tests/              unit tests (no network needed)
 ```

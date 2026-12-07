@@ -3,6 +3,7 @@ yfinance>=0.2.40
 PyYAML>=6.0
 python-dotenv>=1.0
 pytest>=7.0
-# Optional broker plug-ins (unofficial libraries; install only the one you use):
-# robin_stocks>=3.0
-# webull>=0.6
+# Optional broker plug-ins (install only the one you use):
+# publicdotcom-py>=0.2   # Public.com, official SDK
+# robin_stocks>=3.0     # Robinhood, unofficial
+# webull>=0.6           # Webull, unofficial
