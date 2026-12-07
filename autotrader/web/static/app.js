@@ -159,6 +159,7 @@
     if (s.kill_switch) { banner.className = "banner danger"; banner.textContent = "Kill switch is ON: no orders will be placed until you resume trading."; }
     else if (s.broker_error) { banner.className = "banner warn"; banner.textContent = "Couldn't read your broker account: " + s.broker_error; }
     else if (s.last_error) { banner.className = "banner warn"; banner.textContent = "Last check failed: " + s.last_error; }
+    else if (s.broker_notice) { banner.className = "banner warn"; banner.textContent = s.broker_notice; }
     else if (s.day && s.day.halted) { banner.className = "banner warn"; banner.textContent = "Daily loss limit reached: new buys are paused until tomorrow."; }
     else if (s.mode === "DRY-RUN") { banner.className = "banner warn"; banner.textContent = `DRY-RUN: the bot reads your ${s.broker} account but does not send orders.`; }
     else banner.className = "banner hidden";
@@ -169,7 +170,7 @@
     $("day-pnl").innerHTML = s.day_pnl != null
       ? `<span class="${cls(s.day_pnl)}">${esc(money(s.day_pnl, true))}</span> today` : "Today: —";
     $("cash").textContent = money(s.cash);
-    $("broker-name").textContent = "Broker: " + ({ paper: "Paper simulator", public: "Public.com", robinhood: "Robinhood", webull: "Webull" }[s.broker] || s.broker);
+    $("broker-name").textContent = "Broker: " + ({ paper: "Paper simulator", public: "Public.com", schwab: "Charles Schwab", robinhood: "Robinhood", webull: "Webull" }[s.broker] || s.broker);
     $("invested").textContent = money(invested);
     $("unreal").innerHTML = s.positions && s.positions.length
       ? `<span class="${cls(unreal)}">${esc(money(unreal, true))}</span> unrealized` : "Nothing invested";
@@ -286,7 +287,7 @@
       $("s-interval_minutes").value = ed.loop?.interval_minutes ?? "";
       $("s-market_hours_only").checked = !!ed.loop?.market_hours_only;
       const ro = s.readonly;
-      const brokerName = { paper: "Paper simulator", public: "Public.com", robinhood: "Robinhood", webull: "Webull" }[ro.broker] || ro.broker;
+      const brokerName = { paper: "Paper simulator", public: "Public.com", schwab: "Charles Schwab", robinhood: "Robinhood", webull: "Webull" }[ro.broker] || ro.broker;
       $("s-readonly").innerHTML = `<dt>Broker</dt><dd>${esc(brokerName)}</dd><dt>Mode</dt><dd>${esc(ro.mode)}</dd>` +
         (ro.broker === "webull" ? `<dt>Webull paper account</dt><dd>${ro.webull_paper ? "Yes" : "No"}</dd>` : "");
       $("conn-info").textContent = sameOrigin ? "Connected to this server." : "Connected to " + store.server;

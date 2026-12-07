@@ -205,9 +205,16 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
     def _status() -> dict:
         from autotrader.engine import market_open
         cfg = bot.cfg()
-        out = {"broker": cfg["broker"], "mode": mode_of(cfg), "symbols": cfg["symbols"],
+        out = {"broker": cfg["broker"], "mode": mode_of(cfg), "symbols": cfg["symbols"], "broker_notice": None,
                "strategy": cfg["strategy"], "market_open": market_open(), "positions": [],
                "cash": None, "equity": None, "broker_error": None}
+        if cfg["broker"] == "schwab":
+            from autotrader.brokers.schwab import REFRESH_TOKEN_DAYS, login_age_days
+            age = login_age_days(cfg["state_dir"])
+            if age is not None and age >= REFRESH_TOKEN_DAYS - 2:
+                left = max(0.0, REFRESH_TOKEN_DAYS - age)
+                out["broker_notice"] = (f"Your Schwab login expires in {left:.1f} days. "
+                                        "Run `python -m autotrader schwab-login` on the server.")
         try:
             with bot.lock:
                 broker = bot._engine().broker

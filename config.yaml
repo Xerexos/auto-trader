@@ -2,15 +2,16 @@
 # auto-trader configuration
 # ---------------------------------------------------------------------------
 
-# Which broker to use: paper | public | robinhood | webull
+# Which broker to use: paper | public | schwab | robinhood | webull
 #   paper     - built-in simulator, no account needed (DEFAULT, start here)
 #   public    - your Public.com account via Public's official API (no paper mode at Public!)
+#   schwab    - your Charles Schwab account via Schwab's official Trader API (no paper mode!)
 #   robinhood - your Robinhood account (no paper mode at Robinhood!)
 #   webull    - your Webull account; set webull.paper below
 broker: paper
 
 # Master safety switch. Real-money orders are only sent when ALL are true:
-#   1. broker is public, robinhood, or webull (with webull.paper: false)
+#   1. broker is public, schwab, robinhood, or webull (with webull.paper: false)
 #   2. live_trading: true
 #   3. environment variable AUTOTRADER_LIVE=yes
 # Otherwise orders are logged as "DRY-RUN" and nothing is sent.

@@ -4,7 +4,7 @@ A small automated stock-trading bot built to be safe first. It can:
 
 - **Backtest** a strategy on historical prices and compare it with buy-and-hold.
 - **Paper trade** with a built-in simulator. This is the default and needs no account.
-- **Trade through Public.com, Robinhood or Webull** using plug-in brokers. Public.com uses its official API, and Webull's paper account is supported.
+- **Trade through Public.com, Charles Schwab, Robinhood or Webull** using plug-in brokers. Public.com and Schwab use their official APIs, and Webull's paper account is supported.
 - **Enforce risk limits** before every order: a position-size cap, a total-exposure cap, a stop-loss, a daily-loss halt, a cap on trades per day and a kill switch.
 - **Record every decision** in `logs/trades.csv` and `logs/autotrader.log`.
 - **Run from a web dashboard or the Android app.** You can see your account, start and stop the bot, use the kill switch, run backtests and change settings from either one.
@@ -33,6 +33,7 @@ python -m autotrader run                      # keep running every 15 min during
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
 | `serve [--host 0.0.0.0] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. |
+| `schwab-login` | Logs in to Schwab. Schwab requires this again every 7 days. |
 | `webull-login` | Logs in to Webull once (verification code and security question). The session is saved for later runs. |
 
 All settings are in `config.yaml`, which has comments explaining each one.
@@ -72,6 +73,31 @@ This adapter uses [Public's official Python SDK](https://public.com/api/docs). I
 - **No paper trading or sandbox.** Every order is real. Until you turn on live trading, the bot runs in **DRY-RUN** mode with Public.
 - **Rate limit:** 10 requests per second.
 - **Allowed use:** personal, non-commercial use only.
+
+### `schwab` (Charles Schwab — official Trader API)
+Schwab makes you register a developer app once. The approval can take a few days.
+
+1. Sign up at [developer.schwab.com](https://developer.schwab.com) with your Schwab login.
+2. Create an app with the product **"Accounts and Trading Production"**. Set the callback URL to `https://127.0.0.1:8182`.
+3. Once Schwab marks the app **Ready For Use**, copy its **App Key** and **Secret** into `.env` as `SCHWAB_APP_KEY` and `SCHWAB_APP_SECRET`.
+4. Install the library and log in:
+   ```bash
+   pip install "schwab-py>=1.5,<2.0"
+   python -m autotrader schwab-login
+   ```
+   - The command prints a link. Open it, sign in to Schwab and approve access.
+   - Your browser then lands on a page that won't load (that's expected). Copy the full address from the address bar and paste it back into the terminal.
+5. Run `python -m autotrader status` to check the connection. It only reads your account.
+
+**Things to know about Schwab's API:**
+- **You must log in again every 7 days.** Schwab requires this. Run `schwab-login` again when needed. The dashboard warns you 2 days before your login expires.
+- **No paper trading through the API.** thinkorswim's paperMoney can't be used. Until you turn on live trading, the bot runs in **DRY-RUN** mode with Schwab.
+- **More than one Schwab account?** Set `SCHWAB_ACCOUNT_NUMBER` in `.env`.
+- **How it trades:** cash only, no margin. Stocks and ETFs only, as whole-share market orders, good for the day.
+- **Library:** this uses the community `schwab-py` library, which wraps Schwab's official API. The adapter is tested against sample Schwab responses, not against a live account yet. Try `status` and dry-run first.
+
+### Vanguard — not supported
+Vanguard doesn't offer an API for individual investors to trade. The only options are tools that control a web browser and log in to Vanguard's website with your password. They break whenever Vanguard changes its website, and they may go against Vanguard's terms. So Vanguard isn't included.
 
 ### `webull`
 ```bash
@@ -146,7 +172,7 @@ npm run open         # opens Android Studio (or: npm run build:debug)
 ## Turning on real-money trading
 
 Real orders are sent **only** when all three of these are true:
-1. `broker` is `public` or `robinhood`, or `webull` with `webull.paper: false`.
+1. `broker` is `public`, `schwab` or `robinhood`, or `webull` with `webull.paper: false`.
 2. `live_trading: true` is set in `config.yaml`.
 3. The environment variable `AUTOTRADER_LIVE=yes` is set (in `.env`).
 
@@ -173,7 +199,7 @@ autotrader/
   backtest.py       event-driven backtester and metrics
   risk.py           risk manager (limits, daily-loss halt, kill switch)
   engine.py         live/paper trading loop and trade journal
-  brokers/          paper simulator, Public.com, Robinhood, Webull
+  brokers/          paper simulator, Public.com, Schwab, Robinhood, Webull
   web/              web API (FastAPI) and the dashboard UI (static/)
 mobile/             Android app (Capacitor) that wraps the dashboard
 .github/workflows/  CI: tests and Android APK build
