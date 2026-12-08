@@ -31,6 +31,13 @@ ACCOUNT = {"securitiesAccount": {
          "instrument": {"assetType": "OPTION", "symbol": "AAPL  261218C00200000"}},
         {"longQuantity": 100.0, "averagePrice": 1.0,
          "instrument": {"assetType": "CASH_EQUIVALENT", "symbol": "SWVXX"}},
+        # shaped like the documented example: only `type`, no `assetType`
+        {"longQuantity": 50.0, "averagePrice": 1.0,
+         "instrument": {"cusip": "x", "symbol": "SNSXX", "type": "SWEEP_VEHICLE"}},
+        {"longQuantity": 2.0, "averagePrice": 99.0, "averageLongPrice": 98.5,
+         "instrument": {"symbol": "VOO", "type": "EXCHANGE_TRADED_FUND"}},
+        {"longQuantity": 7.0, "averagePrice": 30.0,
+         "instrument": {"assetType": "COLLECTIVE_INVESTMENT", "type": "OPEN_END_NON_TAXABLE", "symbol": "SWPPX"}},
     ]}}
 
 
@@ -63,7 +70,8 @@ def test_schwab_reads_account():
     assert b.account_hash == "HASH1"
     assert b.get_cash() == 4321.5                     # cash available, not margin buying power
     pos = b.get_positions()
-    assert set(pos) == {"AAPL", "SPY"}                # options and money-market funds ignored
+    assert set(pos) == {"AAPL", "SPY", "VOO"}         # options, sweep, money-market and mutual funds ignored
+    assert pos["VOO"].avg_cost == 98.5                # averageLongPrice preferred
     assert pos["AAPL"].qty == 10 and pos["AAPL"].avg_cost == 180.5
     assert b.get_price("AAPL") == 190.25
 
@@ -99,3 +107,20 @@ def test_schwab_login_expiry(tmp_path, monkeypatch):
     assert login_age_days(tmp_path) > 7
     with pytest.raises(RuntimeError, match="expired"):
         SchwabBroker(state_dir=tmp_path)
+
+
+def test_schwab_margin_account_uses_cash_only_balance():
+    c = FakeClient()
+    margin = {"securitiesAccount": {"accountNumber": "1", "positions": [],
+              "initialBalances": {"cashBalance": 800.0, "buyingPower": 5000.0},
+              "currentBalances": {"availableFunds": 2500.0, "availableFundsNonMarginableTrade": 1200.0,
+                                  "buyingPower": 5000.0, "stockBuyingPower": 5000.0, "marginBalance": 0}}}
+    c.get_account = lambda h, fields=None: Resp(margin)
+    assert SchwabBroker(client=c).get_cash() == 1200.0   # never margin buying power
+
+
+def test_schwab_unknown_balance_fields_raise():
+    c = FakeClient()
+    c.get_account = lambda h, fields=None: Resp({"securitiesAccount": {"currentBalances": {"buyingPower": 5}}})
+    with pytest.raises(RuntimeError, match="cash-only balance"):
+        SchwabBroker(client=c).get_cash()

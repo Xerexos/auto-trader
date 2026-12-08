@@ -23,8 +23,25 @@ from autotrader.brokers.base import Broker, OrderResult, Position
 TOKEN_NAME = "schwab_token.json"
 DEFAULT_CALLBACK = "https://127.0.0.1:8182"
 REFRESH_TOKEN_DAYS = 7
-# Schwab reports ETFs/mutual funds as COLLECTIVE_INVESTMENT
-TRADABLE_ASSET_TYPES = {"EQUITY", "COLLECTIVE_INVESTMENT", "ETF"}
+# Instruments the bot may hold/trade: stocks and ETFs. Schwab's account response
+# describes an instrument with `assetType` (EQUITY, COLLECTIVE_INVESTMENT, ...)
+# and/or a sub-`type` (the documented example only shows e.g. "SWEEP_VEHICLE").
+TRADABLE_ASSET_TYPES = {"EQUITY", "ETF"}
+TRADABLE_SUBTYPES = {"EXCHANGE_TRADED_FUND", "COMMON_STOCK", "PREFERRED_STOCK", "DEPOSITORY_RECEIPT",
+                     "RESTRICTED_STOCK", "COMPONENT_UNIT", "RIGHT", "WARRANT", "LIMITED_PARTNERSHIP"}
+# cash sweep / money market / mutual funds are never treated as tradable positions
+EXCLUDED_SUBTYPES = {"SWEEP_VEHICLE", "MONEY_MARKET_FUND", "SAVINGS", "OPEN_END_NON_TAXABLE",
+                     "OPEN_END_TAXABLE", "NO_LOAD_NON_TAXABLE", "NO_LOAD_TAXABLE", "UNIT_INVESTMENT_TRUST"}
+
+
+def is_tradable(inst: dict) -> bool:
+    asset, sub = inst.get("assetType"), inst.get("type")
+    if sub in EXCLUDED_SUBTYPES:
+        return False
+    if asset in TRADABLE_ASSET_TYPES or sub in TRADABLE_SUBTYPES:
+        return True
+    # COLLECTIVE_INVESTMENT covers ETFs but also funds: only ETFs (or unspecified) count
+    return asset == "COLLECTIVE_INVESTMENT" and sub in (None, "EXCHANGE_TRADED_FUND")
 
 
 def _import_auth():
@@ -115,27 +132,37 @@ class SchwabBroker(Broker):
         return data.get("securitiesAccount", data)
 
     def get_cash(self) -> float:
-        bal = self._account().get("currentBalances", {})
-        # cash available without borrowing, so the bot never uses margin
-        for key in ("cashAvailableForTrading", "availableFundsNonMarginableTrade", "cashBalance"):
+        acct = self._account()
+        cur, init = acct.get("currentBalances", {}) or {}, acct.get("initialBalances", {}) or {}
+        # Cash available WITHOUT borrowing, so the bot never trades on margin.
+        # Cash accounts report cashAvailableForTrading; margin accounts report
+        # availableFundsNonMarginableTrade. Margin-inclusive fields such as
+        # buyingPower / availableFunds / stockBuyingPower are deliberately not used.
+        for bal, key in ((cur, "cashAvailableForTrading"), (cur, "availableFundsNonMarginableTrade"),
+                         (cur, "cashBalance"), (init, "cashAvailableForTrading"), (init, "cashBalance")):
             if bal.get(key) is not None:
-                return float(bal[key])
-        raise RuntimeError(f"Could not read Schwab cash balance (fields: {sorted(bal)})")
+                return max(0.0, float(bal[key]))
+        raise RuntimeError("Could not find a cash-only balance in your Schwab account data "
+                           f"(fields: {sorted(cur)}). Please report this so it can be added.")
 
     def get_positions(self) -> dict[str, Position]:
         out = {}
         for p in self._account().get("positions", []) or []:
-            inst = p.get("instrument", {})
-            if inst.get("assetType") not in TRADABLE_ASSET_TYPES:
+            inst = p.get("instrument", {}) or {}
+            if not is_tradable(inst):
                 continue
             qty = float(p.get("longQuantity", 0) or 0)
             if qty > 0 and inst.get("symbol"):
-                out[inst["symbol"]] = Position(inst["symbol"], qty, float(p.get("averagePrice", 0) or 0))
+                avg = p.get("averageLongPrice") or p.get("averagePrice") or 0
+                out[inst["symbol"]] = Position(inst["symbol"], qty, float(avg))
         return out
 
     def get_price(self, symbol: str) -> float:
         data = self._json(self.client.get_quote(symbol))
-        q = (data.get(symbol) or {}).get("quote", {})
+        entry = data.get(symbol) or data.get(symbol.upper()) or data
+        q = entry.get("quote") or entry.get("regular") or {}
+        if "regularMarketLastPrice" in q and "lastPrice" not in q:
+            q = {"lastPrice": q["regularMarketLastPrice"]}
         for key in ("lastPrice", "mark", "closePrice"):
             if q.get(key):
                 return float(q[key])
