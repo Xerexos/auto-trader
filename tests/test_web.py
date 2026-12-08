@@ -114,7 +114,7 @@ def _ids(body):
 def test_broker_list(client, monkeypatch):
     monkeypatch.delenv("PUBLIC_API_SECRET", raising=False)
     b = client.get("/api/brokers", headers=H).json()
-    assert _ids(b) == ["paper", "public", "schwab", "robinhood", "webull"]
+    assert _ids(b) == ["paper", "alpaca", "public", "schwab", "robinhood", "webull"]
     by = {x["id"]: x for x in b["brokers"]}
     assert b["current"] == "paper" and by["paper"]["current"] and by["paper"]["ready"]
     assert by["paper"]["mode"] == "PAPER" and by["public"]["mode"] == "DRY-RUN"
@@ -195,7 +195,7 @@ def test_connection_test_paper_and_unready(client, monkeypatch):
 # ---------------------------------------------------------------- strategies / compare / optimize
 def test_strategies_catalog(client):
     r = client.get("/api/strategies", headers=H).json()
-    assert [s["name"] for s in r["strategies"]] == ["sma_crossover", "trend_filter", "rsi_reversion", "breakout"]
+    assert [s["name"] for s in r["strategies"]] == ["sma_crossover", "trend_filter", "ma_ladder", "rsi_reversion", "ibs_dip", "breakout"]
     assert "sharpe" in r["objectives"]
 
 
@@ -214,7 +214,7 @@ def test_backtest_with_strategy_and_compare(client):
     r = client.post("/api/backtest", headers=H, json={"strategy": "breakout", "params": {"breakout_high": 30}})
     assert r.status_code == 200 and r.json()["strategy"]["breakout_high"] == 30
     c = client.post("/api/backtest/compare", headers=H, json={}).json()
-    assert len(c["results"]) == 4 and "buy_and_hold" in c["equity"][0]
+    assert len(c["results"]) == 6 and "buy_and_hold" in c["equity"][0]
 
 
 def test_optimize_job(client):

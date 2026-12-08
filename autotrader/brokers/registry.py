@@ -16,6 +16,11 @@ BROKERS: dict[str, dict] = {
         "summary": "Built-in simulator with pretend money. No account needed.",
         "official_api": True, "paper_trading": True,
     },
+    "alpaca": {
+        "name": "Alpaca",
+        "summary": "Alpaca's official API. Free paper-trading account; set alpaca: paper: false for a live account.",
+        "official_api": True, "paper_trading": True,
+    },
     "public": {
         "name": "Public.com",
         "summary": "Public's official API. Every order is real, so the bot starts in dry-run.",
@@ -63,6 +68,10 @@ def readiness(broker: str, cfg: dict) -> list[dict]:
         return [_check("Ready", True)]
     if broker == "public":
         return [_lib("public_api_sdk", "publicdotcom-py"), _env("PUBLIC_API_SECRET")]
+    if broker == "alpaca":
+        paper = cfg.get("alpaca", {}).get("paper", True)
+        return [_lib("alpaca", "alpaca-py"), _env("ALPACA_API_KEY", "ALPACA_SECRET_KEY"),
+                _check(f"Account: {'paper (simulated money)' if paper else 'LIVE (real money)'}", True)]
     if broker == "schwab":
         checks = [_lib("schwab", '"schwab-py>=1.5,<2.0"'), _env("SCHWAB_APP_KEY", "SCHWAB_APP_SECRET")]
         from autotrader.brokers.schwab import REFRESH_TOKEN_DAYS, login_age_days

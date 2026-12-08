@@ -23,9 +23,9 @@ from autotrader.backtest import buy_and_hold, metrics, run_backtest
 from autotrader.strategies import REGISTRY, build_strategy, strategy_class
 
 OBJECTIVES = {
+    "calmar": "Calmar ratio (annual return ÷ worst drawdown)",
     "sharpe": "Sharpe ratio (return per unit of risk)",
     "return": "Annual return (CAGR)",
-    "calmar": "Annual return ÷ worst drawdown",
 }
 MIN_ROUND_TRIPS = 3
 
@@ -71,7 +71,7 @@ def _evaluate(histories, cfg, params: dict, name: str, cutoff: pd.Timestamp) -> 
 
 
 def optimize(histories: dict[str, pd.DataFrame], cfg: dict, strategy: str, trials: int = 100,
-             objective: str = "sharpe", train_frac: float = 0.7, seed: int = 42,
+             objective: str = "calmar", train_frac: float = 0.7, seed: int = 42,
              progress: Callable[[int, int, float | None], None] | None = None) -> dict:
     if objective not in OBJECTIVES:
         raise ValueError(f"objective must be one of {', '.join(OBJECTIVES)}")

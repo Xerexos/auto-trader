@@ -2,7 +2,8 @@
 
 Each symbol gets its own sleeve of capital (equal split, capped by
 risk.max_position_pct). A signal computed on bar t's close is executed at
-bar t+1's open, with slippage and commission. The same stop-loss rule used in
+bar t+1's open (or at bar t's close for strategies with fill = "close"), with
+slippage and commission. Targets can be fractions of the sleeve. The same stop-loss rule used in
 live trading is applied: after a stop-out the symbol is not re-bought until the
 strategy goes flat and then signals long again.
 """
@@ -24,6 +25,7 @@ class Trade:
     qty: int
     price: float
     reason: str
+    rt_pnl: float | None = None  # set on the sell that closes a position: profit of that round trip
 
 
 @dataclass
@@ -37,41 +39,72 @@ def run_sleeve(symbol: str, bars: pd.DataFrame, strategy: Strategy, capital: flo
                stop_loss_pct: float = 0.0, commission: float = 0.0,
                slippage_pct: float = 0.0, eval_start: pd.Timestamp | None = None) -> SleeveResult:
     """Simulate one symbol. With `eval_start`, indicators use all earlier bars as
-    history but trading (and the equity curve) only starts at eval_start."""
-    target = strategy.target(bars).to_numpy()
+    history but trading (and the equity curve) only starts at eval_start.
+
+    Targets are fractions of the sleeve (0 = flat, 1 = fully invested, 1/3 = a third).
+    The position is resized only when the target changes, so price drift doesn't
+    cause constant small trades. Strategies with fill = "close" trade at the close of
+    the signal bar; all others trade at the next bar's open."""
+    target = strategy.target(bars).clip(0, 1).fillna(0).to_numpy()
+    at_close = getattr(strategy, "fill", "next_open") == "close"
     first = 0 if eval_start is None else int(bars.index.searchsorted(pd.Timestamp(eval_start)))
     cash, shares, avg_cost = float(capital), 0, 0.0
-    stopped = False  # blocks re-entry after a stop-out until signal resets
+    held = 0.0         # target the current position was sized for
+    stopped = False    # blocks re-entry after a stop-out until the signal resets to flat
+    cycle_cost = cycle_proceeds = 0.0
     trades: list[Trade] = []
     equity = []
 
     opens, lows, closes = bars["Open"].values, bars["Low"].values, bars["Close"].values
+
+    def sell(dt, qty, px, reason):
+        nonlocal cash, shares, avg_cost, cycle_proceeds, cycle_cost, held
+        cash += qty * px - commission
+        shares -= qty
+        cycle_proceeds += qty * px - commission
+        rt = None
+        if shares == 0:
+            rt = cycle_proceeds - cycle_cost
+            cycle_cost = cycle_proceeds = 0.0
+            avg_cost, held = 0.0, 0.0
+        trades.append(Trade(symbol, dt, "SELL", qty, px, reason, rt))
+
+    def buy(dt, qty, px, reason):
+        nonlocal cash, shares, avg_cost, cycle_cost
+        cash -= qty * px + commission
+        avg_cost = (avg_cost * shares + px * qty) / (shares + qty)
+        shares += qty
+        cycle_cost += qty * px + commission
+        trades.append(Trade(symbol, dt, "BUY", qty, px, reason))
+
     for i in range(first, len(bars)):
         dt = bars.index[i]
-        if i > first:
-            want = target[i - 1]
+        if at_close:
+            want, base_px = target[i], closes[i]
+        elif i > first:
+            want, base_px = target[i - 1], opens[i]
+        else:
+            want, base_px = None, None
+        if want is not None:
             if want == 0:
                 stopped = False
             # stop-loss: check intrabar low against stop price
             if shares and stop_loss_pct > 0:
                 stop_px = avg_cost * (1 - stop_loss_pct)
                 if lows[i] <= stop_px:
-                    px = min(opens[i], stop_px) * (1 - slippage_pct)
-                    cash += shares * px - commission
-                    trades.append(Trade(symbol, dt, "SELL", shares, px, "stop_loss"))
-                    shares, avg_cost, stopped = 0, 0.0, True
-            if want == 1 and shares == 0 and not stopped:
-                px = opens[i] * (1 + slippage_pct)
-                qty = int((cash - commission) // px)
-                if qty > 0:
-                    cash -= qty * px + commission
-                    shares, avg_cost = qty, px
-                    trades.append(Trade(symbol, dt, "BUY", qty, px, "signal"))
-            elif want == 0 and shares > 0:
-                px = opens[i] * (1 - slippage_pct)
-                cash += shares * px - commission
-                trades.append(Trade(symbol, dt, "SELL", shares, px, "signal"))
-                shares, avg_cost = 0, 0.0
+                    sell(dt, shares, min(opens[i], stop_px) * (1 - slippage_pct), "stop_loss")
+                    stopped = True
+            if want != held and not (want > held and stopped):
+                value = cash + shares * base_px
+                desired = int(want * value // base_px) if want > 0 else 0
+                if desired < shares:
+                    sell(dt, shares - desired, base_px * (1 - slippage_pct), "signal")
+                elif desired > shares:
+                    px = base_px * (1 + slippage_pct)
+                    qty = min(desired - shares, int((cash - commission) // px))
+                    if qty > 0:
+                        buy(dt, qty, px, "signal")
+                held = want if shares or want == 0 else held
         equity.append(cash + shares * closes[i])
     return SleeveResult(symbol, pd.Series(equity, index=bars.index[first:], name=symbol), trades)
 
@@ -95,19 +128,12 @@ def metrics(equity: pd.Series, trades: list[Trade] | None = None) -> dict:
         "max_drawdown_pct": round(float(dd) * 100, 2),
         "sharpe": round(float(sharpe), 2),
     }
+    out["calmar"] = round(cagr * 100 / abs(dd * 100), 2) if dd < 0 else None
     if trades is not None:
-        # pair BUY->SELL round trips per symbol for win rate
-        open_px: dict[str, float] = {}
-        wins = closed = 0
-        for t in trades:
-            if t.side == "BUY":
-                open_px[t.symbol] = t.price
-            elif t.symbol in open_px:
-                closed += 1
-                wins += t.price > open_px.pop(t.symbol)
+        closed = [t.rt_pnl for t in trades if t.rt_pnl is not None]
         out["trades"] = len(trades)
-        out["round_trips"] = closed
-        out["win_rate_pct"] = round(wins / closed * 100, 1) if closed else None
+        out["round_trips"] = len(closed)
+        out["win_rate_pct"] = round(sum(p > 0 for p in closed) / len(closed) * 100, 1) if closed else None
     return out
 
 

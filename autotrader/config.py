@@ -30,7 +30,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "paper": {"starting_cash": 100000, "commission": 0.0, "slippage_pct": 0.0005},
     "webull": {"paper": True},
-    "loop": {"interval_minutes": 15, "market_hours_only": True},
+    "alpaca": {"paper": True},
+    "loop": {"interval_minutes": 15, "market_hours_only": True, "close_window_minutes": 20},
     "backtest": {"start": "2018-01-01", "end": None, "commission": 0.0, "slippage_pct": 0.0005},
     "smart_money": {"sec_user_agent": None, "top_institutions": 200, "insider_days": 90, "cusips": {}},
     "kill_switch_file": "KILL",
@@ -66,7 +67,7 @@ def load_config(path: str | os.PathLike = "config.yaml") -> dict:
     return cfg
 
 
-BROKER_NAMES = ("paper", "public", "schwab", "robinhood", "webull")
+BROKER_NAMES = ("paper", "alpaca", "public", "schwab", "robinhood", "webull")
 
 # Settings the web/Android app may change on the Settings page. The broker is
 # switched through its own guarded endpoint (Brokers page), and the live-trading
@@ -76,7 +77,7 @@ EDITABLE = {
     "strategy": "STRATEGY",   # strategy name + any known strategy parameter (see filter_editable)
     "risk": {"max_position_pct", "max_total_exposure_pct", "stop_loss_pct",
              "max_daily_loss_pct", "max_trades_per_day", "min_cash_reserve"},
-    "loop": {"interval_minutes", "market_hours_only"},
+    "loop": {"interval_minutes", "market_hours_only", "close_window_minutes"},
 }
 
 
@@ -109,6 +110,8 @@ def live_orders_enabled(cfg: dict) -> bool:
         return False
     if broker == "webull" and cfg["webull"].get("paper", True):
         return False  # Webull paper account: orders are simulated by Webull, safe to send
+    if broker == "alpaca" and cfg.get("alpaca", {}).get("paper", True):
+        return False  # Alpaca paper account: simulated by Alpaca
     return bool(cfg["live_trading"]) and os.getenv("AUTOTRADER_LIVE", "").lower() == "yes"
 
 
@@ -118,5 +121,7 @@ def orders_allowed(cfg: dict) -> bool:
     if broker == "paper":
         return True
     if broker == "webull" and cfg["webull"].get("paper", True):
+        return True
+    if broker == "alpaca" and cfg.get("alpaca", {}).get("paper", True):
         return True
     return live_orders_enabled(cfg)

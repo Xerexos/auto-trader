@@ -20,6 +20,14 @@ log = logging.getLogger("autotrader")
 NY = ZoneInfo("America/New_York")
 
 
+def in_close_window(minutes: float, now: datetime | None = None) -> bool:
+    """True during the last `minutes` of the regular session (for strategies that trade at the close)."""
+    now = (now or datetime.now(NY)).astimezone(NY)
+    if not market_open(now):
+        return False
+    return (16 * 60) - (now.hour * 60 + now.minute + now.second / 60) <= minutes
+
+
 def market_open(now: datetime | None = None) -> bool:
     """Regular US session, Mon-Fri 9:30-16:00 ET. (Exchange holidays are not checked.)"""
     now = (now or datetime.now(NY)).astimezone(NY)
@@ -35,6 +43,8 @@ class Engine:
         self.live = live
         self.state_dir = Path(cfg["state_dir"])
         self.stopped_path = self.state_dir / "stopped.json"
+        self.targets_path = self.state_dir / "targets.json"   # target each position was last sized for
+        self.now_fn = lambda: datetime.now(NY)
         self.journal = Path(cfg["log_dir"]) / "trades.csv"
         self.journal.parent.mkdir(parents=True, exist_ok=True)
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -45,6 +55,12 @@ class Engine:
 
     def _save_stopped(self, s: set[str]) -> None:
         self.stopped_path.write_text(json.dumps(sorted(s)))
+
+    def _targets(self) -> dict[str, float]:
+        return json.loads(self.targets_path.read_text()) if self.targets_path.exists() else {}
+
+    def _save_targets(self, t: dict[str, float]) -> None:
+        self.targets_path.write_text(json.dumps(t))
 
     def _journal(self, row: dict) -> None:
         new = not self.journal.exists()
@@ -88,41 +104,77 @@ class Engine:
             log.warning("Daily loss limit hit: buys are halted until tomorrow (sells still allowed).")
 
         stopped = self._stopped()
+        targets = self._targets()
+        at_close = getattr(self.strategy, "fill", "next_open") == "close"
+        window = float(self.cfg["loop"].get("close_window_minutes", 20))
+        now = self.now_fn()
+        acting = not at_close or window <= 0 or in_close_window(window, now)
+        if at_close and not acting:
+            log.info("This strategy trades at the close: entries and exits wait for the last %.0f minutes "
+                     "before 4 pm ET (stop-losses still apply).", window)
+        max_pos = float(self.cfg["risk"]["max_position_pct"])
         for sym in self.cfg["symbols"]:
             try:
                 bars = self.history_fn(sym)
                 if len(bars) <= self.strategy.warmup:
                     log.warning("%s: only %d bars, need > %d; skipping", sym, len(bars), self.strategy.warmup)
                     continue
-                want = float(self.strategy.target(bars).iloc[-1])
+                if at_close and acting and bars.index[-1].date() < now.astimezone(NY).date():
+                    log.warning("%s: today's price bar isn't in the data yet; skipping this cycle.", sym)
+                    continue
+                want = min(max(float(self.strategy.target(bars).iloc[-1]), 0.0), 1.0)
                 price = self.broker.get_price(sym)
+                guard = self.strategy.status(bars) if hasattr(self.strategy, "status") else None
             except Exception as e:  # one bad symbol shouldn't stop the others
                 log.error("%s: data error: %s", sym, e)
                 continue
 
+            if guard and guard["paused"]:
+                log.info("%s: paused by the decay guard: following the strategy would have returned %.1f%% "
+                         "over the look-back period.", sym, guard["shadow_return_pct"])
             if want == 0:
                 stopped.discard(sym)
             pos = positions.get(sym)
+            cur_val = pos.qty * price if pos else 0.0
+            held = float(targets.get(sym, 1.0 if pos else 0.0))
 
             if pos and self.risk.stop_loss_hit(price, pos.avg_cost):
                 if self.risk.check_sell().allowed:
                     self._execute(sym, "SELL", int(pos.qty), price, "stop_loss")
                     stopped.add(sym)
+                    targets[sym] = 0.0
+            elif not acting:
+                continue
             elif pos and want == 0:
                 if self.risk.check_sell().allowed:
                     self._execute(sym, "SELL", int(pos.qty), price, "signal_exit")
-            elif not pos and want == 1 and sym not in stopped:
-                d = self.risk.check_buy(price, equity, cash, 0.0, sum(values.values()))
-                if d.allowed:
-                    self._execute(sym, "BUY", d.qty, price, "signal_entry")
-                    cash -= d.qty * price
-                    values[sym] = d.qty * price
+                    targets[sym] = 0.0
+                    values.pop(sym, None)
+            elif want > 0 and sym not in stopped and (want != held or not pos):
+                delta = want * equity * max_pos - cur_val
+                if delta >= price:  # buy up to the target
+                    d = self.risk.check_buy(price, equity, cash, cur_val, sum(values.values()))
+                    qty = min(d.qty, int(delta // price)) if d.allowed else 0
+                    if qty > 0:
+                        self._execute(sym, "BUY", qty, price, "signal_entry" if not pos else "signal_add")
+                        cash -= qty * price
+                        values[sym] = cur_val + qty * price
+                        targets[sym] = want
+                    else:
+                        log.info("%s: buy signal skipped (%s)", sym, d.reason or "position already at target")
+                elif pos and -delta >= price:  # target lowered: sell part
+                    if self.risk.check_sell().allowed:
+                        qty = min(int(pos.qty), int(-delta // price))
+                        self._execute(sym, "SELL", qty, price, "signal_reduce")
+                        values[sym] = cur_val - qty * price
+                        targets[sym] = want
                 else:
-                    log.info("%s: buy signal skipped (%s)", sym, d.reason)
+                    targets[sym] = want
             else:
-                log.info("%s: hold (signal=%s, position=%s, price=%.2f)", sym, int(want),
+                log.info("%s: hold (target=%.0f%%, position=%s, price=%.2f)", sym, want * 100,
                          pos.qty if pos else 0, price)
         self._save_stopped(stopped)
+        self._save_targets(targets)
 
     def run_forever(self) -> None:
         interval = float(self.cfg["loop"]["interval_minutes"]) * 60

@@ -2,8 +2,9 @@
 # auto-trader configuration
 # ---------------------------------------------------------------------------
 
-# Which broker to use: paper | public | schwab | robinhood | webull
+# Which broker to use: paper | alpaca | public | schwab | robinhood | webull
 #   paper     - built-in simulator, no account needed (DEFAULT, start here)
+#   alpaca    - Alpaca via its official API; free paper account (set alpaca.paper below)
 #   public    - your Public.com account via Public's official API (no paper mode at Public!)
 #   schwab    - your Charles Schwab account via Schwab's official Trader API (no paper mode!)
 #   robinhood - your Robinhood account (no paper mode at Robinhood!)
@@ -53,6 +54,9 @@ paper:
 
 webull:
   paper: true       # use Webull's paper-trading account
+
+alpaca:
+  paper: true       # Alpaca paper account (use its paper API keys); false = live account
 
 loop:
   interval_minutes: 15

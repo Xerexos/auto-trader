@@ -8,7 +8,7 @@ from tests.conftest import make_bars
 
 
 def test_registry_and_catalog():
-    assert list(REGISTRY) == ["sma_crossover", "trend_filter", "rsi_reversion", "breakout"]
+    assert list(REGISTRY) == ["sma_crossover", "trend_filter", "ma_ladder", "rsi_reversion", "ibs_dip", "breakout"]
     keys = [p["key"] for c in catalog() for p in c["params"]]
     assert len(keys) == len(set(keys)), "parameter keys must be unique across strategies"
 

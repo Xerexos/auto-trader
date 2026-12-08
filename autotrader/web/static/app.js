@@ -176,7 +176,7 @@
     $("day-pnl").innerHTML = s.day_pnl != null
       ? `<span class="${cls(s.day_pnl)}">${esc(money(s.day_pnl, true))}</span> today` : "Today: —";
     $("cash").textContent = money(s.cash);
-    $("broker-name").textContent = "Broker: " + ({ paper: "Paper simulator", public: "Public.com", schwab: "Charles Schwab", robinhood: "Robinhood", webull: "Webull" }[s.broker] || s.broker);
+    $("broker-name").textContent = "Broker: " + ({ paper: "Paper simulator", alpaca: "Alpaca", public: "Public.com", schwab: "Charles Schwab", robinhood: "Robinhood", webull: "Webull" }[s.broker] || s.broker);
     $("invested").textContent = money(invested);
     $("unreal").innerHTML = s.positions && s.positions.length
       ? `<span class="${cls(unreal)}">${esc(money(unreal, true))}</span> unrealized` : "Nothing invested";
@@ -376,6 +376,8 @@
       savedStrategy = ed.strategy || {};
       fillStrategySelect($("s-strategy"), savedStrategy.name);
       renderParams("s", savedStrategy.name, savedStrategy);
+      $("s-guard").checked = savedStrategy.decay_guard_days > 0;
+      $("bt-guard").checked = savedStrategy.decay_guard_days > 0;
       for (const k of RISK) {
         const el = $("s-" + k), v = ed.risk?.[k];
         el.value = v == null ? "" : el.hasAttribute("data-pct") ? +(v * 100).toFixed(4) : v;
@@ -383,9 +385,10 @@
       $("s-interval_minutes").value = ed.loop?.interval_minutes ?? "";
       $("s-market_hours_only").checked = !!ed.loop?.market_hours_only;
       const ro = s.readonly;
-      const brokerName = { paper: "Paper simulator", public: "Public.com", schwab: "Charles Schwab", robinhood: "Robinhood", webull: "Webull" }[ro.broker] || ro.broker;
+      const brokerName = { paper: "Paper simulator", alpaca: "Alpaca", public: "Public.com", schwab: "Charles Schwab", robinhood: "Robinhood", webull: "Webull" }[ro.broker] || ro.broker;
       $("s-readonly").innerHTML = `<dt>Broker</dt><dd>${esc(brokerName)}</dd><dt>Mode</dt><dd>${esc(ro.mode)}</dd>` +
-        (ro.broker === "webull" ? `<dt>Webull paper account</dt><dd>${ro.webull_paper ? "Yes" : "No"}</dd>` : "");
+        (ro.broker === "webull" ? `<dt>Webull paper account</dt><dd>${ro.webull_paper ? "Yes" : "No"}</dd>` : "") +
+        (ro.broker === "alpaca" ? `<dt>Alpaca paper account</dt><dd>${ro.alpaca_paper ? "Yes" : "No"}</dd>` : "");
       $("conn-info").textContent = sameOrigin ? "Connected to this server." : "Connected to " + store.server;
     } catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); }
   }
@@ -401,7 +404,8 @@
     }
     const body = {
       symbols: $("s-symbols").value.split(/[\s,]+/).filter(Boolean),
-      strategy: { name: $("s-strategy").value, ...readParams("s-params") },
+      strategy: { name: $("s-strategy").value, ...readParams("s-params"),
+                  decay_guard_days: $("s-guard").checked ? (savedStrategy.decay_guard_days > 0 ? savedStrategy.decay_guard_days : 504) : 0 },
       risk,
       loop: { interval_minutes: +$("s-interval_minutes").value, market_hours_only: $("s-market_hours_only").checked },
     };
@@ -441,7 +445,8 @@
   $("bt-strategy").addEventListener("change", (e) => renderParams("bt", e.target.value, savedStrategy));
 
   // ---------------------------------------------------------------- backtest
-  const COLORS = { sma_crossover: "#3b82f6", trend_filter: "#22c55e", rsi_reversion: "#f5a524", breakout: "#a78bfa",
+  const COLORS = { sma_crossover: "#3b82f6", trend_filter: "#22c55e", ma_ladder: "#2dd4bf", rsi_reversion: "#f5a524",
+                   ibs_dip: "#f472b6", breakout: "#a78bfa",
                    value: "#3b82f6", buy_and_hold: "#8b97ad", bh: "#8b97ad" };
   let btInit = false;
   async function initBacktest() {
@@ -455,6 +460,7 @@
       $("bt-start").value = "2018-01-01";
       fillStrategySelect($("bt-strategy"), savedStrategy.name);
       renderParams("bt", $("bt-strategy").value, savedStrategy);
+      $("bt-guard").checked = savedStrategy.decay_guard_days > 0;
       fillStrategySelect($("opt-strategy"), savedStrategy.name);
       $("opt-objective").innerHTML = Object.entries(OBJECTIVES).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
     } catch { btInit = false; }
@@ -462,6 +468,7 @@
   const btRange = () => ({
     symbols: $("bt-symbols").value.split(/[\s,]+/).filter(Boolean),
     start: $("bt-start").value || null, end: $("bt-end").value || null,
+    decay_guard_days: $("bt-guard").checked ? (savedStrategy.decay_guard_days > 0 ? savedStrategy.decay_guard_days : 504) : 0,
   });
 
   let chartData = null, chartSeries = [];
@@ -512,21 +519,23 @@
       const r = await api("/api/backtest/compare", { method: "POST", body: btRange() });
       const rows = [...r.results.map((x) => ({ ...x, m: x.metrics })),
                     { name: "buy_and_hold", label: "Buy & hold", m: r.buy_and_hold, params: null }];
-      const best = Math.max(...r.results.map((x) => x.metrics.sharpe ?? -1e9));
+      rows.sort((a, b) => (b.m.calmar ?? -1e9) - (a.m.calmar ?? -1e9));
+      const best = Math.max(...r.results.map((x) => x.metrics.calmar ?? -1e9));
       $("bt-compare-table").querySelector("tbody").innerHTML = rows.map((x) => {
         const m = x.m;
-        const p = x.params ? Object.entries(x.params).map(([k, v]) => `${k.replace(/^(rsi|breakout|trend)_/, "")} ${v}`).join(", ") : "";
+        const p = x.params ? Object.entries(x.params).map(([k, v]) => k === "decay_guard_days" ? `guard ${v}d` : `${k.replace(/^(rsi|breakout|trend|ladder|ibs)_/, "")} ${v}`).join(", ") : "";
         return `<tr><td><span class="key" style="background:${COLORS[x.name]}"></span> <b>${esc(x.label)}</b>
-            ${x.name !== "buy_and_hold" && m.sharpe === best ? ' <span class="badge paper">best Sharpe</span>' : ""}
+            ${x.name !== "buy_and_hold" && m.calmar === best ? ' <span class="badge paper">best Calmar</span>' : ""}
             <br><span class="small muted">${esc(p)}</span></td>
           <td class="num ${cls(m.total_return_pct)}">${esc(pct(m.total_return_pct))}</td>
           <td class="num">${esc(pct(m.cagr_pct))}</td><td class="num">${esc(pct(m.max_drawdown_pct, false))}</td>
-          <td class="num">${esc(m.sharpe)}</td><td class="num">${esc(m.trades ?? "—")}</td>
-          <td class="num">${m.win_rate_pct == null ? "—" : esc(m.win_rate_pct) + "%"}</td></tr>`;
+          <td class="num"><b>${esc(m.calmar ?? "—")}</b></td>
+          <td class="num hide-sm">${esc(m.sharpe)}</td><td class="num hide-sm">${esc(m.trades ?? "—")}</td>
+          <td class="num hide-sm">${m.win_rate_pct == null ? "—" : esc(m.win_rate_pct) + "%"}</td></tr>`;
       }).join("");
       const first = r.equity[0]?.date, last = r.equity[r.equity.length - 1]?.date;
       $("bt-compare-sub").textContent = `Same symbols, dates and risk limits for every strategy (${first} → ${last}). ` +
-        "Each uses its saved settings or defaults. Sharpe = return per unit of risk; higher is better.";
+        "Each uses its saved settings or defaults. Sorted by Calmar = yearly return ÷ worst drop (higher is better).";
       if (Object.keys(r.skipped || {}).length) $("bt-error").textContent = "Skipped (no data): " + Object.keys(r.skipped).join(", ");
       for (const id of ["bt-single-cards", "bt-symbols-card"]) $(id).classList.add("hidden");
       $("bt-compare-card").classList.remove("hidden");
@@ -575,7 +584,7 @@
     }
     $("opt-periods").textContent = `${r.label} · goal: ${r.objective_label} · ${r.trials} settings tried. ` +
       `Training: ${r.train_period[0]} → ${r.train_period[1]}. Test (unseen): ${r.test_period[0]} → ${r.test_period[1]}.`;
-    const fmtP = (p) => Object.entries(p).map(([k, x]) => `${k.replace(/^(rsi|breakout|trend)_/, "")} ${x}`).join(", ");
+    const fmtP = (p) => Object.entries(p).map(([k, x]) => `${k === "decay_guard_days" ? "guard" : k.replace(/^(rsi|breakout|trend|ladder|ibs)_/, "")} ${x}`).join(", ");
     const sc = (x) => (x == null ? "—" : x);
     const row = (label, params, d) => `<tr><td><b>${label}</b></td><td class="small">${esc(params)}</td>
       <td class="num hide-sm">${esc(sc(d.train_score))}</td><td class="num"><b>${esc(sc(d.test_score))}</b></td>

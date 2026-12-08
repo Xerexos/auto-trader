@@ -48,14 +48,19 @@ def cmd_backtest(cfg: dict, args) -> int:
     if not histories:
         print("No data loaded.")
         return 1
+    if getattr(args, "decay_guard", None) is not None:
+        cfg["strategy"] = {**cfg["strategy"], "decay_guard_days": args.decay_guard}
     if args.compare:
         from autotrader.optimize import compare
         c = compare(histories, cfg)
-        print(f"{'Strategy':<28}{'Return':>10}{'CAGR':>9}{'Max DD':>9}{'Sharpe':>8}{'Trades':>8}")
+        print(f"{'Strategy':<34}{'Return':>10}{'CAGR':>9}{'Max DD':>9}{'Calmar':>8}{'Sharpe':>8}{'Trades':>8}")
         rows = [(r["label"], r["metrics"]) for r in c["results"]] + [("Buy & hold", c["buy_and_hold"])]
-        for label, m in rows:
-            print(f"{label:<28}{m['total_return_pct']:>9}%{m['cagr_pct']:>8}%{m['max_drawdown_pct']:>8}%"
-                  f"{m['sharpe']:>8}{m.get('trades', '-'):>8}")
+        for label, m in sorted(rows, key=lambda r: -(r[1].get("calmar") or -99)):
+            print(f"{label:<34}{m['total_return_pct']:>9}%{m['cagr_pct']:>8}%{m['max_drawdown_pct']:>8}%"
+                  f"{str(m.get('calmar')):>8}{m['sharpe']:>8}{m.get('trades', '-'):>8}")
+        if cfg["strategy"].get("decay_guard_days"):
+            print(f"\nDecay guard on: {cfg['strategy']['decay_guard_days']} trading days.")
+        print("Sorted by Calmar ratio (annual return / worst drawdown).")
         print("\nPast performance does not guarantee future results.")
         return 0
     res = run_backtest(histories, build_strategy(_strategy_cfg(cfg, args)), cfg)
@@ -129,9 +134,15 @@ def _build_engine(cfg: dict):
 
     broker = build_broker(cfg)
     send = orders_allowed(cfg)
+    from autotrader.strategies import history_days
+
     risk = RiskManager(cfg["risk"], cfg["state_dir"], cfg["kill_switch_file"])
-    return Engine(cfg, broker, build_strategy(cfg["strategy"]), risk,
-                  history_fn=lambda s: get_history(s, cfg["data"]), send_orders=send,
+    strategy = build_strategy(cfg["strategy"])
+    # load enough history for the strategy's warm-up (and the decay guard's look-back)
+    data_cfg = {**cfg["data"], "lookback_days": max(int(cfg["data"].get("lookback_days", 400)),
+                                                    history_days(strategy))}
+    return Engine(cfg, broker, strategy, risk,
+                  history_fn=lambda s: get_history(s, data_cfg), send_orders=send,
                   live=live_orders_enabled(cfg))
 
 
@@ -142,6 +153,8 @@ def _banner(cfg: dict) -> None:
         log.info("Broker: built-in PAPER simulator (no real money).")
     elif b == "webull" and cfg["webull"].get("paper", True):
         log.info("Broker: Webull PAPER account (no real money).")
+    elif b == "alpaca" and cfg["alpaca"].get("paper", True):
+        log.info("Broker: Alpaca PAPER account (no real money).")
     elif live_orders_enabled(cfg):
         log.warning("Broker: %s -- LIVE TRADING WITH REAL MONEY IS ENABLED.", b)
     else:
@@ -334,12 +347,16 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--strategy", help="strategy to test (default: the one in config)")
     b.add_argument("--param", action="append", help="override a strategy setting, e.g. --param rsi_buy=15")
     b.add_argument("--compare", action="store_true", help="compare every strategy side by side")
+    b.add_argument("--decay-guard", type=int, default=None, metavar="DAYS",
+                   help="pause a strategy on a symbol while following it lost money over the last DAYS "
+                        "trading days (504 = 2 years; 0 = off). Overrides the saved setting.")
     b.set_defaults(fn=cmd_backtest)
 
     o = sub.add_parser("optimize", help="tune a strategy's settings with machine learning (train/test split)")
     o.add_argument("--strategy", required=True, help="sma_crossover | trend_filter | rsi_reversion | breakout")
     o.add_argument("--trials", type=int, default=100)
-    o.add_argument("--objective", default="sharpe", choices=["sharpe", "return", "calmar"])
+    o.add_argument("--objective", default="calmar", choices=["calmar", "sharpe", "return"],
+                   help="what to maximize (default: calmar = annual return / worst drawdown)")
     o.add_argument("--train", type=float, default=0.7, help="fraction of history used for the search")
     o.add_argument("--start")
     o.add_argument("--end")

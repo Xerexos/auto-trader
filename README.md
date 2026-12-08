@@ -4,7 +4,7 @@ A small automated stock-trading bot built to be safe first. It can:
 
 - **Backtest** a strategy on historical prices and compare it with buy-and-hold.
 - **Paper trade** with a built-in simulator. This is the default and needs no account.
-- **Trade through Public.com, Charles Schwab, Robinhood or Webull** using plug-in brokers. Public.com and Schwab use their official APIs, and Webull's paper account is supported.
+- **Trade through Public.com, Charles Schwab, Alpaca, Robinhood or Webull** using plug-in brokers. Public.com, Schwab and Alpaca use their official APIs, and Alpaca's and Webull's paper accounts are supported.
 - **Enforce risk limits** before every order: a position-size cap, a total-exposure cap, a stop-loss, a daily-loss halt, a cap on trades per day and a kill switch.
 - **Record every decision** in `logs/trades.csv` and `logs/autotrader.log`.
 - **Run from a web dashboard or the Android app.** You can see your account, start and stop the bot, use the kill switch, run backtests and change settings from either one.
@@ -29,8 +29,9 @@ python -m autotrader run                      # keep running every 15 min during
 | Command | What it does |
 |---|---|
 | `backtest [--start 2020-01-01] [--end ...] [--symbols SPY AAPL] [--strategy rsi_reversion] [--param rsi_buy=5] [--out results]` | Runs a historical simulation and prints return, CAGR, max drawdown, Sharpe ratio and win rate, compared with buy-and-hold. `--out` also writes `equity.csv` and `trades.csv`. |
-| `backtest --compare` | Runs every strategy on the same symbols and dates and prints them side by side. |
-| `optimize --strategy breakout [--trials 100] [--objective sharpe\|return\|calmar] [--train 0.7]` | Searches for better settings with machine learning, then checks them on data the search never saw (see below). |
+| `backtest --compare` | Runs every strategy on the same symbols and dates and prints them side by side, best Calmar ratio first. |
+| `backtest --decay-guard 504` | Adds the decay guard (see below) to the strategy being tested. `0` turns it off. |
+| `optimize --strategy breakout [--trials 100] [--objective calmar\|sharpe\|return] [--train 0.7]` | Searches for better settings with machine learning, then checks them on data the search never saw (see below). |
 | `run [--once]` | Runs the trading loop. With `--once` it runs a single cycle, which is handy with cron or Task Scheduler. |
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
@@ -44,7 +45,7 @@ All settings are in `config.yaml`, which has comments explaining each one.
 
 ## How it decides
 
-Pick a strategy with `strategy: name:` in `config.yaml` or on the dashboard's **Settings** page. Every strategy is long-only: it is either holding a symbol or out of it.
+Pick a strategy with `strategy: name:` in `config.yaml` or on the dashboard's **Settings** page. Every strategy is long-only. Most are either fully in a symbol or out of it; the MA ladder can hold a third, two thirds or all of its share.
 
 | Strategy | Name | Holds a symbol when… | Settings (defaults) |
 |---|---|---|---|
@@ -52,11 +53,19 @@ Pick a strategy with `strategy: name:` in `config.yaml` or on the dashboard's **
 | 200-day trend filter | `trend_filter` | the price is above its 200-day average | `trend_ma` 200 |
 | RSI dip-buying | `rsi_reversion` | it bought because RSI fell below `rsi_buy` while the price was above its `rsi_trend`-day average, until RSI rises above `rsi_sell` | `rsi_period` 2, `rsi_buy` 10, `rsi_sell` 70, `rsi_trend` 200 (0 = off) |
 | Breakout (Donchian channel) | `breakout` | it closed above the highest high of the last `breakout_high` days, until it closes below the lowest low of the last `breakout_low` days | `breakout_high` 55, `breakout_low` 20 |
+| Moving-average ladder | `ma_ladder` | holds one third for each of its 50-, 150- and 200-day averages that the price is above | `ladder_fast` 50, `ladder_mid` 150, `ladder_slow` 200 |
+| Close-near-low dip (IBS) | `ibs_dip` | buys at the close when the day closed in the bottom `ibs_buy` of its range; sells at a close in the top part (`ibs_exit`) or after `ibs_hold` days | `ibs_buy` 0.2, `ibs_exit` 0.5, `ibs_hold` 2 |
+
+The MA ladder and IBS dip strategies are versions of two ideas from a 2026 video in which four AIs competed to build a trading strategy.
+
+**Trading at the close.** The IBS dip strategy decides from the day's own close, so it trades at the close instead of the next morning's open. The live bot places those orders only in the last `loop.close_window_minutes` (20 by default) before 4 pm ET, so run the loop with `interval_minutes` of 15 or less. Every other strategy trades at the next open.
+
+**Decay guard** (optional, `decay_guard_days` under `strategy:`, or the checkbox on the Backtest and Settings pages). For each symbol the bot keeps a paper record of what the strategy *would* have made, even while it isn't trading. If that record adds up to a loss over the last `decay_guard_days` trading days (504 is about two years), the bot stops trading the strategy on that symbol until the record turns positive again. It protects against a strategy that has quietly stopped working. On 2005–2026 prices for SPY, QQQ, IWM and TLT it mostly *lowered* the Calmar ratio, because it also pauses during ordinary slumps and then misses the recovery, so it is off by default.
 
 Each cycle, for each symbol, the bot does the following:
 1. **Stop-loss.** If the price is `stop_loss_pct` below your average cost, it sells. It won't buy that symbol again until the signal resets (goes flat, then long again).
-2. **Exit.** If the signal is flat and you hold the symbol, it sells.
-3. **Entry.** If the signal is long and you don't hold the symbol, it buys as many whole shares as the risk limits allow.
+2. **Exit or reduce.** If the signal is flat and you hold the symbol, it sells. If the signal dropped to a smaller share (the MA ladder), it sells down to that share.
+3. **Entry or add.** If the signal wants more than you hold, it buys whole shares up to the signal's share of `max_position_pct`, within the risk limits.
 
 **How the risk limits work:**
 - The daily-loss halt stops new buys for the rest of the day. Sells are still allowed, because they reduce risk.
@@ -66,14 +75,24 @@ Each cycle, for each symbol, the bot does the following:
 
 **Compare** (`backtest --compare`, or **Compare all strategies** on the Backtest page) runs every strategy with the same symbols, dates and risk limits, plus buy-and-hold, and draws them on one chart.
 
-**Optimize** (`optimize`, or **Optimize with machine learning** on the Backtest page) uses [Optuna](https://optuna.org)'s Bayesian (TPE) search to try many combinations of a strategy's settings and keep the best by Sharpe ratio, total return or Calmar ratio. To catch overfitting it uses a walk-forward split:
+**Optimize** (`optimize`, or **Optimize with machine learning** on the Backtest page) uses [Optuna](https://optuna.org)'s Bayesian (TPE) search to try many combinations of a strategy's settings and keep the best by Calmar ratio (the default: yearly return divided by the worst drop), Sharpe ratio or total return. To catch overfitting it uses a walk-forward split:
 - It searches only on the **older** part of your date range (70% by default).
 - It then runs the winner and the defaults on the **newer** part, which the search never saw.
 - If the optimized settings do worse than the defaults there, collapse, or make too few trades, you get a warning that the improvement was probably luck. On the dashboard, **Use optimized settings** saves them to Settings.
 
 Be realistic about this. Optimizing on past prices often finds settings that fit the past and fail later, and in tests on sample data a plain buy-and-hold often beat every strategy. Use it to rule settings out, not as a promise of returns.
 
-To add your own strategy, subclass `autotrader.strategies.base.Strategy`, then register it in `autotrader/strategies/__init__.py`. The `target(bars)` method returns 1 (long) or 0 (flat) for each bar. List its settings in `PARAMS` (each a `Param` with a range) so the dashboard, `--param` and the optimizer pick them up automatically.
+Results on real prices, 2021 to December 2026, with the default settings, no leverage and trading costs included (warm-up data from 2005):
+
+| | QQQ alone: yearly return | worst drop | Calmar | SPY alone: Calmar |
+|---|---|---|---|---|
+| MA ladder | 12.8% | −16.1% | **0.79** | 0.51 |
+| Buy and hold | 14.0% | −35.1% | 0.40 | **0.55** |
+| IBS dip | 8.0% | −18.6% | 0.43 | 0.43 |
+
+On QQQ the ladder earned nearly the buy-and-hold return with less than half the worst drop. On SPY nothing beat buy-and-hold. The IBS dip strategy's large returns in the video came from leverage and other markets; without leverage it earned 5–8% a year.
+
+To add your own strategy, subclass `autotrader.strategies.base.Strategy`, then register it in `autotrader/strategies/__init__.py`. The `target(bars)` method returns, for each bar, the share of a full position to hold, from 0 (flat) to 1 (fully long). Set `fill = "close"` if it should trade at that bar's close instead of the next open. List its settings in `PARAMS` (each a `Param` with a range) so the dashboard, `--param` and the optimizer pick them up automatically.
 
 ## Smart money
 
@@ -146,6 +165,14 @@ Schwab makes you register a developer app once. The approval can take a few days
 - **More than one Schwab account?** Set `SCHWAB_ACCOUNT_NUMBER` in `.env`.
 - **How it trades:** cash only, no margin. Stocks and ETFs only, as whole-share market orders, good for the day.
 - **Library:** this uses the community `schwab-py` library, which wraps Schwab's official API. The adapter is tested against sample Schwab responses, not against a live account yet. Try `status` and dry-run first.
+
+### `alpaca` (Alpaca — official API, paper trading included)
+```bash
+pip install alpaca-py
+# In the Alpaca dashboard, create API keys (paper keys come from the Paper Trading view),
+# then put them in .env as ALPACA_API_KEY and ALPACA_SECRET_KEY
+```
+With `alpaca.paper: true` (the default), the bot trades **Alpaca's paper account**, with no live-trading switches needed. Prices come from Alpaca's free IEX feed; set `ALPACA_DATA_FEED=sip` if you pay for the full feed. Real-money trading needs live keys, `alpaca.paper: false` and the live-trading switches described below. This adapter is tested against a mock of Alpaca's library, not yet against a real account, so try the paper account first.
 
 ### Vanguard — not supported
 Vanguard doesn't offer an API for individual investors to trade. The only options are tools that control a web browser and log in to Vanguard's website with your password. They break whenever Vanguard changes its website, and they may go against Vanguard's terms. So Vanguard isn't included.
@@ -237,7 +264,7 @@ npm run open         # opens Android Studio (or: npm run build:debug)
 ## Turning on real-money trading
 
 Real orders are sent **only** when all three of these are true:
-1. `broker` is `public`, `schwab` or `robinhood`, or `webull` with `webull.paper: false`.
+1. `broker` is `public`, `schwab` or `robinhood`, or `alpaca` or `webull` with `paper: false`.
 2. `live_trading: true` is set in `config.yaml`.
 3. The environment variable `AUTOTRADER_LIVE=yes` is set (in `.env`).
 
@@ -260,12 +287,12 @@ autotrader/
   cli.py            command-line entry point
   config.py         config loading and live-trading safety gates
   data.py           Yahoo / CSV price data
-  strategies/       strategy interface: SMA crossover, trend filter, RSI dip-buying, breakout
+  strategies/       SMA crossover, trend filter, MA ladder, RSI dip-buying, IBS dip, breakout, decay guard
   backtest.py       event-driven backtester and metrics
   optimize.py       compare-all and Optuna walk-forward optimizer
   risk.py           risk manager (limits, daily-loss halt, kill switch)
   engine.py         live/paper trading loop and trade journal
-  brokers/          paper simulator, Public.com, Schwab, Robinhood, Webull
+  brokers/          paper simulator, Public.com, Schwab, Alpaca, Robinhood, Webull
   smartmoney/       insiders (SEC Form 4), short interest (FINRA), institutions (SEC 13F)
   web/              web API (FastAPI), Tailscale helper and the dashboard UI (static/)
 mobile/             Android app (Capacitor) that wraps the dashboard

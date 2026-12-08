@@ -26,10 +26,13 @@ def build_broker(cfg: dict) -> Broker:
     if name == "public":
         from autotrader.brokers.public import PublicBroker
         return PublicBroker()
+    if name == "alpaca":
+        from autotrader.brokers.alpaca import AlpacaBroker
+        return AlpacaBroker(paper=cfg["alpaca"].get("paper", True))
     if name == "webull":
         from autotrader.brokers.webull import WebullBroker
         return WebullBroker(state_dir, paper=cfg["webull"].get("paper", True))
-    raise ValueError(f"Unknown broker '{name}'. Use paper, public, schwab, robinhood or webull.")
+    raise ValueError(f"Unknown broker '{name}'. Use paper, alpaca, public, schwab, robinhood or webull.")
 
 
 __all__ = ["Broker", "OrderResult", "Position", "build_broker"]

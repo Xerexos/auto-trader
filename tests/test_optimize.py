@@ -29,7 +29,7 @@ def test_eval_start_only_trades_after_cutoff(histories, cfg):
 
 def test_compare_runs_every_strategy(histories, cfg):
     c = compare(histories, cfg)
-    assert [r["name"] for r in c["results"]] == ["sma_crossover", "trend_filter", "rsi_reversion", "breakout"]
+    assert [r["name"] for r in c["results"]] == ["sma_crossover", "trend_filter", "ma_ladder", "rsi_reversion", "ibs_dip", "breakout"]
     assert c["buy_and_hold"]["total_return_pct"] is not None
 
 

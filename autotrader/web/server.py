@@ -152,6 +152,7 @@ class BacktestRequest(BaseModel):
     end: str | None = None
     strategy: str | None = None
     params: dict | None = None
+    decay_guard_days: int | None = Field(None, ge=0, le=1260)  # override the saved decay guard (0 = off)
     fast: int | None = Field(None, ge=1)     # kept for older app versions
     slow: int | None = Field(None, ge=2)
 
@@ -162,7 +163,7 @@ class OptimizeRequest(BaseModel):
     start: str | None = None
     end: str | None = None
     trials: int = Field(100, ge=5, le=500)
-    objective: str = "sharpe"
+    objective: str = "calmar"
     train_frac: float = Field(0.7, ge=0.3, le=0.9)
 
 
@@ -309,7 +310,8 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
         return {"editable": filter_editable(cfg),
                 "readonly": {"broker": cfg["broker"], "mode": mode_of(cfg),
                              "live_trading": cfg["live_trading"],
-                             "webull_paper": cfg["webull"].get("paper", True)}}
+                             "webull_paper": cfg["webull"].get("paper", True),
+                             "alpaca_paper": cfg["alpaca"].get("paper", True)}}
 
     @app.put("/api/settings", dependencies=A)
     def put_settings(body: dict):
@@ -413,7 +415,7 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
         state.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(saved, indent=2))
         # Daily-loss baseline and stop-loss re-entry blocks belong to the old account
-        for f in ("risk_day.json", "stopped.json"):
+        for f in ("risk_day.json", "stopped.json", "targets.json"):
             (state / f).unlink(missing_ok=True)
         bot.reload()
         status_cache["t"] = 0
@@ -461,7 +463,13 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
     def backtest_compare(req: BacktestRequest):
         from autotrader.optimize import compare
         histories, skipped = _load(req.symbols, req.start, req.end)
-        c = compare(histories, bot.cfg())
+        cfg = bot.cfg()
+        if req.decay_guard_days is not None:
+            cfg["strategy"] = {**cfg["strategy"], "decay_guard_days": req.decay_guard_days}
+        try:
+            c = compare(histories, cfg)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         curves = {**c["curves"], "buy_and_hold": c["bh_curve"]}
         return {"results": c["results"], "buy_and_hold": c["buy_and_hold"], "skipped": skipped,
                 "equity": _downsample(curves)}
@@ -596,6 +604,8 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
             strat_cfg["fast"] = req.fast
         if req.slow:
             strat_cfg["slow"] = req.slow
+        if req.decay_guard_days is not None:
+            strat_cfg["decay_guard_days"] = req.decay_guard_days
         try:
             strategy = build_strategy(strat_cfg)
         except (ValueError, TypeError) as e:

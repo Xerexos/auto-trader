@@ -25,15 +25,20 @@ class Param:
 class Strategy(ABC):
     """A strategy turns price bars into a target position for each bar.
 
-    `target(bars)` returns a Series aligned with `bars.index` whose values are
-    1.0 (want to be long) or 0.0 (want to be flat). The signal on bar t uses
-    only data up to and including bar t; execution happens on the next bar.
+    `target(bars)` returns a Series aligned with `bars.index` giving the share of
+    the symbol's allocation to hold: 1.0 = fully long, 0.0 = flat, 0.5 = half.
+    The signal on bar t uses only data up to and including bar t.
+
+    `fill` says when a signal is traded: "next_open" (the next bar's open, the
+    default) or "close" (bar t's own close; live, the bot trades in the last
+    minutes of the session using the current price as the close).
     """
 
     name: str = "base"
     label: str = "Base"
     description: str = ""
     PARAMS: tuple[Param, ...] = ()
+    fill: str = "next_open"
 
     @property
     def warmup(self) -> int:
