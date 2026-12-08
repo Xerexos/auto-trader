@@ -124,3 +124,20 @@ def test_schwab_unknown_balance_fields_raise():
     c.get_account = lambda h, fields=None: Resp({"securitiesAccount": {"currentBalances": {"buyingPower": 5}}})
     with pytest.raises(RuntimeError, match="cash-only balance"):
         SchwabBroker(client=c).get_cash()
+
+
+def test_schwab_quote_matches_documented_schema():
+    c = FakeClient()
+    doc = {"AAPL": {"assetMainType": "EQUITY", "assetSubType": "COE", "ssid": 1, "symbol": "AAPL",
+                    "realtime": True, "quoteType": "NBBO",
+                    "quote": {"lastPrice": 201.5, "mark": 201.4, "bidPrice": 201.3, "askPrice": 201.6,
+                              "closePrice": 199.0, "52WeekHigh": 250.0},
+                    "regular": {"regularMarketLastPrice": 201.5}, "fundamental": {}, "reference": {}}}
+    c.get_quote = lambda s, fields=None: Resp(doc)
+    b = SchwabBroker(client=c)
+    assert b.get_price("AAPL") == 201.5
+    doc["AAPL"]["quote"] = {"bidPrice": 10.0, "askPrice": 12.0}       # only bid/ask -> midpoint
+    assert b.get_price("AAPL") == 11.0
+    c.get_quote = lambda s, fields=None: Resp({"lastPrice": 5.0})     # never read from top level
+    with pytest.raises(RuntimeError):
+        b.get_price("AAPL")

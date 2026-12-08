@@ -158,14 +158,20 @@ class SchwabBroker(Broker):
         return out
 
     def get_price(self, symbol: str) -> float:
+        # Documented QuoteResponse: a map keyed by symbol (even for one symbol), each an
+        # EquityResponse whose prices are in the nested `quote` (QuoteEquity) object.
+        # No `fields` filter is passed, so `quote` is always included.
         data = self._json(self.client.get_quote(symbol))
-        entry = data.get(symbol) or data.get(symbol.upper()) or data
-        q = entry.get("quote") or entry.get("regular") or {}
-        if "regularMarketLastPrice" in q and "lastPrice" not in q:
-            q = {"lastPrice": q["regularMarketLastPrice"]}
+        entry = data.get(symbol) or data.get(symbol.upper()) or {}
+        q = entry.get("quote") or {}
         for key in ("lastPrice", "mark", "closePrice"):
             if q.get(key):
                 return float(q[key])
+        if q.get("bidPrice") and q.get("askPrice"):
+            return (float(q["bidPrice"]) + float(q["askPrice"])) / 2
+        reg = entry.get("regular") or {}
+        if reg.get("regularMarketLastPrice"):
+            return float(reg["regularMarketLastPrice"])
         raise RuntimeError(f"No Schwab quote for {symbol}")
 
     def market_order(self, symbol: str, side: str, qty: int) -> OrderResult:
