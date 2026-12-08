@@ -72,7 +72,7 @@ BROKER_NAMES = ("paper", "public", "schwab", "robinhood", "webull")
 # switch (live_trading + AUTOTRADER_LIVE) can only be changed on the server.
 EDITABLE = {
     "symbols": None,
-    "strategy": {"fast", "slow"},
+    "strategy": "STRATEGY",   # strategy name + any known strategy parameter (see filter_editable)
     "risk": {"max_position_pct", "max_total_exposure_pct", "stop_loss_pct",
              "max_daily_loss_pct", "max_trades_per_day", "min_cash_reserve"},
     "loop": {"interval_minutes", "market_hours_only"},
@@ -86,6 +86,14 @@ def filter_editable(d: dict) -> dict:
             continue
         if allowed is None:
             out[k] = d[k]
+        elif allowed == "STRATEGY":
+            if isinstance(d[k], dict):
+                from autotrader.strategies import REGISTRY, all_param_keys
+                keys = all_param_keys()
+                sub = {kk: vv for kk, vv in d[k].items()
+                       if kk in keys or (kk == "name" and vv in REGISTRY)}
+                if sub:
+                    out[k] = sub
         elif isinstance(d[k], dict):
             sub = {kk: vv for kk, vv in d[k].items() if kk in allowed}
             if sub:

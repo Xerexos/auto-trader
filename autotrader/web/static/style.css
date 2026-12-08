@@ -157,6 +157,28 @@ main { max-width: 1100px; margin: 0 auto; padding: 18px 16px 100px; }
 .test-result { margin: 0; min-height: 1.2em; }
 a { color: var(--accent); }
 
+/* ---------- strategies / optimize ---------- */
+select {
+  font: 15px var(--font); color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 9px; padding: 10px 12px; min-height: 42px; width: 100%;
+}
+select:focus { border-color: var(--accent); outline: none; }
+.strat-desc { margin: -4px 0 10px; }
+.params:empty { display: none; }
+.form-grid .params { gap: 0 14px; }
+.legend { flex-wrap: wrap; row-gap: 4px; }
+#bt-compare-table td { white-space: normal; }
+#bt-compare-table td .key, #bt-compare-table td .badge { vertical-align: middle; }
+.opt-progress { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.progress { height: 8px; background: var(--panel-2); border-radius: 99px; overflow: hidden; }
+.progress .bar { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+#opt-result { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+#opt-result .table td { white-space: normal; }
+.banner.ok { color: var(--up); border-color: rgba(34,197,94,.45); background: rgba(34,197,94,.08); }
+.warn-list { margin: 0; padding-left: 18px; color: var(--warn); font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+.warn-list:empty { display: none; }
+#opt-card .btn.primary#opt-run { margin-top: 2px; }
+
 /* ---------- chart ---------- */
 .legend { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .key { width: 14px; height: 3px; border-radius: 2px; display: inline-block; margin-left: 8px; }

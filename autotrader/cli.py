@@ -16,31 +16,57 @@ def _setup_logging(cfg: dict) -> None:
                                   logging.FileHandler(Path(cfg["log_dir"]) / "autotrader.log")])
 
 
-def cmd_backtest(cfg: dict, args) -> int:
-    from autotrader.backtest import run_backtest
+def _load_histories(cfg: dict, args) -> dict:
     from autotrader.data import get_history
-    from autotrader.strategies import build_strategy
 
     symbols = [s.upper() for s in args.symbols] if args.symbols else cfg["symbols"]
-    start = args.start or cfg["backtest"]["start"]
-    end = args.end or cfg["backtest"]["end"]
     histories = {}
     for s in symbols:
         try:
-            histories[s] = get_history(s, cfg["data"], start=start, end=end)
+            histories[s] = get_history(s, cfg["data"], start=args.start or cfg["backtest"]["start"],
+                                       end=args.end or cfg["backtest"]["end"])
         except Exception as e:
             print(f"  ! skipping {s}: {e}")
+    return histories
+
+
+def _strategy_cfg(cfg: dict, args) -> dict:
+    st = dict(cfg["strategy"])
+    if getattr(args, "strategy", None):
+        st["name"] = args.strategy
+    for kv in getattr(args, "param", None) or []:
+        k, _, v = kv.partition("=")
+        st[k.strip()] = float(v) if "." in v else int(v)
+    return st
+
+
+def cmd_backtest(cfg: dict, args) -> int:
+    from autotrader.backtest import run_backtest
+    from autotrader.strategies import build_strategy
+
+    histories = _load_histories(cfg, args)
     if not histories:
         print("No data loaded.")
         return 1
-    res = run_backtest(histories, build_strategy(cfg["strategy"]), cfg)
+    if args.compare:
+        from autotrader.optimize import compare
+        c = compare(histories, cfg)
+        print(f"{'Strategy':<28}{'Return':>10}{'CAGR':>9}{'Max DD':>9}{'Sharpe':>8}{'Trades':>8}")
+        rows = [(r["label"], r["metrics"]) for r in c["results"]] + [("Buy & hold", c["buy_and_hold"])]
+        for label, m in rows:
+            print(f"{label:<28}{m['total_return_pct']:>9}%{m['cagr_pct']:>8}%{m['max_drawdown_pct']:>8}%"
+                  f"{m['sharpe']:>8}{m.get('trades', '-'):>8}")
+        print("\nPast performance does not guarantee future results.")
+        return 0
+    res = run_backtest(histories, build_strategy(_strategy_cfg(cfg, args)), cfg)
 
     def show(title: str, m: dict) -> None:
         print(f"\n{title}")
         for k, v in m.items():
             print(f"  {k:<18} {v}")
 
-    print(f"Strategy: {cfg['strategy']} | sleeve per symbol: {res['sleeve_weight']:.0%} of capital")
+    st = build_strategy(_strategy_cfg(cfg, args))
+    print(f"Strategy: {st.label} {st.params()} | sleeve per symbol: {res['sleeve_weight']:.0%} of capital")
     show("STRATEGY (portfolio)", res["portfolio"])
     show("BUY & HOLD (same symbols/sizes)", res["buy_and_hold"])
     print("\nPer symbol:")
@@ -57,6 +83,40 @@ def cmd_backtest(cfg: dict, args) -> int:
                 f.write(f"{t.date.date()},{t.symbol},{t.side},{t.qty},{t.price:.4f},{t.reason}\n")
         print(f"\nWrote {out/'equity.csv'} and {out/'trades.csv'}")
     print("\nPast performance does not guarantee future results.")
+    return 0
+
+
+def cmd_optimize(cfg: dict, args) -> int:
+    from autotrader.optimize import optimize
+
+    histories = _load_histories(cfg, args)
+    if not histories:
+        print("No data loaded.")
+        return 1
+
+    def progress(done, total, best):
+        print(f"\r  searching... {done}/{total}  best training score: {best}", end="", flush=True)
+
+    r = optimize(histories, cfg, args.strategy, trials=args.trials, objective=args.objective,
+                 train_frac=args.train, progress=progress)
+    print(f"\n\n{r['label']}: optimizing {r['objective_label']} with {r['trials']} trials")
+    print(f"  training period: {r['train_period'][0]} .. {r['train_period'][1]}   "
+          f"test period (unseen): {r['test_period'][0]} .. {r['test_period'][1]}")
+    print(f"\n  default settings:   {r['default_params']}")
+    print(f"  optimized settings: {r['best_params']}\n")
+    print(f"  {'':<22}{'train score':>12}{'TEST score':>12}{'test return':>13}{'test max DD':>13}")
+    for label, d in (("Default", r["default"]), ("Optimized", r["optimized"])):
+        t = d["test"]
+        print(f"  {label:<22}{str(d['train_score']):>12}{str(d['test_score']):>12}"
+              f"{t.get('total_return_pct', '-'):>12}%{t.get('max_drawdown_pct', '-'):>12}%")
+    bh = r["buy_and_hold_test"]
+    print(f"  {'Buy & hold':<22}{'':>12}{'':>12}{bh.get('total_return_pct', '-'):>12}%{bh.get('max_drawdown_pct', '-'):>12}%")
+    print()
+    for w in r["warnings"]:
+        print("  ! " + w)
+    if r["holds_up"]:
+        print("  The optimized settings held up on the unseen test period.")
+        print(f"  To use them: set these under `strategy:` in config.yaml, or apply them in the dashboard.")
     return 0
 
 
@@ -187,7 +247,20 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--end")
     b.add_argument("--symbols", nargs="+")
     b.add_argument("--out", help="folder to write equity.csv and trades.csv")
+    b.add_argument("--strategy", help="strategy to test (default: the one in config)")
+    b.add_argument("--param", action="append", help="override a strategy setting, e.g. --param rsi_buy=15")
+    b.add_argument("--compare", action="store_true", help="compare every strategy side by side")
     b.set_defaults(fn=cmd_backtest)
+
+    o = sub.add_parser("optimize", help="tune a strategy's settings with machine learning (train/test split)")
+    o.add_argument("--strategy", required=True, help="sma_crossover | trend_filter | rsi_reversion | breakout")
+    o.add_argument("--trials", type=int, default=100)
+    o.add_argument("--objective", default="sharpe", choices=["sharpe", "return", "calmar"])
+    o.add_argument("--train", type=float, default=0.7, help="fraction of history used for the search")
+    o.add_argument("--start")
+    o.add_argument("--end")
+    o.add_argument("--symbols", nargs="+")
+    o.set_defaults(fn=cmd_optimize)
 
     r = sub.add_parser("run", help="run the trading loop")
     r.add_argument("--once", action="store_true", help="run a single cycle and exit")

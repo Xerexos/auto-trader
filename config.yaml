@@ -20,9 +20,17 @@ live_trading: false
 symbols: [SPY, QQQ, AAPL, MSFT, NVDA]
 
 strategy:
-  name: sma_crossover
-  fast: 20          # fast moving average (bars)
-  slow: 50          # slow moving average (bars)
+  name: sma_crossover  # sma_crossover | trend_filter | rsi_reversion | breakout
+  # Each strategy reads only its own settings below; the rest are ignored.
+  fast: 20          # sma_crossover: fast moving average (bars)
+  slow: 50          # sma_crossover: slow moving average (bars)
+  trend_ma: 200     # trend_filter: hold while price is above this average
+  rsi_period: 2     # rsi_reversion: RSI length
+  rsi_buy: 10       # rsi_reversion: buy when RSI drops below this...
+  rsi_sell: 70      # rsi_reversion: ...and sell when it rises above this
+  rsi_trend: 200    # rsi_reversion: only buy above this average (0 = off)
+  breakout_high: 55 # breakout: buy on a close above the N-day high
+  breakout_low: 20  # breakout: sell on a close below the M-day low
 
 data:
   source: yahoo     # yahoo | csv

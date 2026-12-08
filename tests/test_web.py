@@ -190,3 +190,45 @@ def test_connection_test_paper_and_unready(client, monkeypatch):
     r = client.post("/api/brokers/schwab/test", headers=H)
     assert r.status_code == 400
     assert client.post("/api/brokers/nope/test", headers=H).status_code == 404
+
+
+# ---------------------------------------------------------------- strategies / compare / optimize
+def test_strategies_catalog(client):
+    r = client.get("/api/strategies", headers=H).json()
+    assert [s["name"] for s in r["strategies"]] == ["sma_crossover", "trend_filter", "rsi_reversion", "breakout"]
+    assert "sharpe" in r["objectives"]
+
+
+def test_switch_strategy_in_settings(client):
+    r = client.put("/api/settings", headers=H, json={"strategy": {"name": "rsi_reversion", "rsi_buy": 15}})
+    assert r.status_code == 200
+    st = r.json()["editable"]["strategy"]
+    assert st["name"] == "rsi_reversion" and st["rsi_buy"] == 15
+    bad = client.put("/api/settings", headers=H, json={"strategy": {"name": "rsi_reversion", "rsi_buy": 90}})
+    assert bad.status_code == 400
+    assert client.put("/api/settings", headers=H, json={"strategy": {"name": "evil"}}).json()["editable"]["strategy"]["name"] == "rsi_reversion"
+    assert client.post("/api/bot/run-once", headers=H).status_code == 200
+
+
+def test_backtest_with_strategy_and_compare(client):
+    r = client.post("/api/backtest", headers=H, json={"strategy": "breakout", "params": {"breakout_high": 30}})
+    assert r.status_code == 200 and r.json()["strategy"]["breakout_high"] == 30
+    c = client.post("/api/backtest/compare", headers=H, json={}).json()
+    assert len(c["results"]) == 4 and "buy_and_hold" in c["equity"][0]
+
+
+def test_optimize_job(client):
+    pytest.importorskip("optuna")
+    import time
+    r = client.post("/api/optimize", headers=H, json={"strategy": "sma_crossover", "trials": 10})
+    assert r.status_code == 200
+    jid = r.json()["job_id"]
+    for _ in range(200):
+        j = client.get(f"/api/optimize/{jid}", headers=H).json()
+        if j["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "done", j
+    assert set(j["result"]["best_params"]) == {"fast", "slow"}
+    assert client.get("/api/optimize/nope", headers=H).status_code == 404
+    assert client.post("/api/optimize", headers=H, json={"strategy": "x"}).status_code == 400

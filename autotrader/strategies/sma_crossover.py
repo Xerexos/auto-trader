@@ -2,18 +2,25 @@ from __future__ import annotations
 
 import pandas as pd
 
-from autotrader.strategies.base import Strategy
+from autotrader.strategies.base import Param, Strategy, check_range
 
 
 class SmaCrossover(Strategy):
     """Long while the fast simple moving average is above the slow one, flat otherwise."""
 
     name = "sma_crossover"
+    label = "Moving-average crossover"
+    description = "Hold while the fast average price is above the slow average; sell when it drops below."
+    PARAMS = (
+        Param("fast", "Fast average (days)", 20, 2, 150),
+        Param("slow", "Slow average (days)", 50, 5, 300),
+    )
 
     def __init__(self, fast: int = 20, slow: int = 50):
-        if fast <= 0 or slow <= 0 or fast >= slow:
-            raise ValueError("sma_crossover needs 0 < fast < slow")
-        self.fast, self.slow = int(fast), int(slow)
+        self.fast = check_range(self.PARAMS[0], fast)
+        self.slow = check_range(self.PARAMS[1], slow)
+        if self.fast >= self.slow:
+            raise ValueError("Fast average must be shorter than slow average")
 
     @property
     def warmup(self) -> int:

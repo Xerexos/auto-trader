@@ -28,7 +28,9 @@ python -m autotrader run                      # keep running every 15 min during
 
 | Command | What it does |
 |---|---|
-| `backtest [--start 2020-01-01] [--end ...] [--symbols SPY AAPL] [--out results]` | Runs a historical simulation and prints return, CAGR, max drawdown, Sharpe ratio and win rate, compared with buy-and-hold. `--out` also writes `equity.csv` and `trades.csv`. |
+| `backtest [--start 2020-01-01] [--end ...] [--symbols SPY AAPL] [--strategy rsi_reversion] [--param rsi_buy=5] [--out results]` | Runs a historical simulation and prints return, CAGR, max drawdown, Sharpe ratio and win rate, compared with buy-and-hold. `--out` also writes `equity.csv` and `trades.csv`. |
+| `backtest --compare` | Runs every strategy on the same symbols and dates and prints them side by side. |
+| `optimize --strategy breakout [--trials 100] [--objective sharpe\|return\|calmar] [--train 0.7]` | Searches for better settings with machine learning, then checks them on data the search never saw (see below). |
 | `run [--once]` | Runs the trading loop. With `--once` it runs a single cycle, which is handy with cron or Task Scheduler. |
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
@@ -41,7 +43,14 @@ All settings are in `config.yaml`, which has comments explaining each one.
 
 ## How it decides
 
-The default strategy is a **moving-average crossover** (`sma_crossover`). The bot holds a symbol while its 20-day average price is above its 50-day average, and it is out of that symbol otherwise. You can change `fast` and `slow` in `config.yaml`.
+Pick a strategy with `strategy: name:` in `config.yaml` or on the dashboard's **Settings** page. Every strategy is long-only: it is either holding a symbol or out of it.
+
+| Strategy | Name | Holds a symbol when… | Settings (defaults) |
+|---|---|---|---|
+| Moving-average crossover (default) | `sma_crossover` | its 20-day average is above its 50-day average | `fast` 20, `slow` 50 |
+| 200-day trend filter | `trend_filter` | the price is above its 200-day average | `trend_ma` 200 |
+| RSI dip-buying | `rsi_reversion` | it bought because RSI fell below `rsi_buy` while the price was above its `rsi_trend`-day average, until RSI rises above `rsi_sell` | `rsi_period` 2, `rsi_buy` 10, `rsi_sell` 70, `rsi_trend` 200 (0 = off) |
+| Breakout (Donchian channel) | `breakout` | it closed above the highest high of the last `breakout_high` days, until it closes below the lowest low of the last `breakout_low` days | `breakout_high` 55, `breakout_low` 20 |
 
 Each cycle, for each symbol, the bot does the following:
 1. **Stop-loss.** If the price is `stop_loss_pct` below your average cost, it sells. It won't buy that symbol again until the signal resets (goes flat, then long again).
@@ -52,7 +61,18 @@ Each cycle, for each symbol, the bot does the following:
 - The daily-loss halt stops new buys for the rest of the day. Sells are still allowed, because they reduce risk.
 - The kill switch blocks every order.
 
-To add your own strategy, subclass `autotrader.strategies.base.Strategy`, then register it in `autotrader/strategies/__init__.py`. The `target(bars)` method returns 1 (long) or 0 (flat) for each bar.
+### Comparing and optimizing
+
+**Compare** (`backtest --compare`, or **Compare all strategies** on the Backtest page) runs every strategy with the same symbols, dates and risk limits, plus buy-and-hold, and draws them on one chart.
+
+**Optimize** (`optimize`, or **Optimize with machine learning** on the Backtest page) uses [Optuna](https://optuna.org)'s Bayesian (TPE) search to try many combinations of a strategy's settings and keep the best by Sharpe ratio, total return or Calmar ratio. To catch overfitting it uses a walk-forward split:
+- It searches only on the **older** part of your date range (70% by default).
+- It then runs the winner and the defaults on the **newer** part, which the search never saw.
+- If the optimized settings do worse than the defaults there, collapse, or make too few trades, you get a warning that the improvement was probably luck. On the dashboard, **Use optimized settings** saves them to Settings.
+
+Be realistic about this. Optimizing on past prices often finds settings that fit the past and fail later, and in tests on sample data a plain buy-and-hold often beat every strategy. Use it to rule settings out, not as a promise of returns.
+
+To add your own strategy, subclass `autotrader.strategies.base.Strategy`, then register it in `autotrader/strategies/__init__.py`. The `target(bars)` method returns 1 (long) or 0 (flat) for each bar. List its settings in `PARAMS` (each a `Param` with a range) so the dashboard, `--param` and the optimizer pick them up automatically.
 
 ## Brokers
 
@@ -135,8 +155,8 @@ You can choose your own token by setting `AUTOTRADER_WEB_TOKEN` in `.env`. Other
 |---|---|
 | **Dashboard** | See account value, cash, today's P&L and positions. Start or stop the bot, run one check, and use the **Stop all trading** kill switch. |
 | **Trades** | Read the full trade journal: PAPER, DRY-RUN or LIVE, and why each trade happened. |
-| **Backtest** | Test the strategy on any symbols and dates, and see a chart against buy-and-hold. |
-| **Settings** | Change symbols, moving averages, risk limits and the schedule. |
+| **Backtest** | Test any strategy on any symbols and dates against buy-and-hold, compare all strategies on one chart, and run the machine-learning optimizer. |
+| **Settings** | Change symbols, the strategy and its settings, risk limits and the schedule. |
 | **Brokers** | See which brokers are set up, test a connection (read-only) and switch brokers. Switching only works while the bot is stopped. A broker that would trade real money needs you to type its name to confirm. |
 | **Logs** | Watch the bot's activity as it happens. |
 
@@ -197,8 +217,9 @@ autotrader/
   cli.py            command-line entry point
   config.py         config loading and live-trading safety gates
   data.py           Yahoo / CSV price data
-  strategies/       strategy interface and SMA crossover
+  strategies/       strategy interface: SMA crossover, trend filter, RSI dip-buying, breakout
   backtest.py       event-driven backtester and metrics
+  optimize.py       compare-all and Optuna walk-forward optimizer
   risk.py           risk manager (limits, daily-loss halt, kill switch)
   engine.py         live/paper trading loop and trade journal
   brokers/          paper simulator, Public.com, Schwab, Robinhood, Webull

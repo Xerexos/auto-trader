@@ -367,8 +367,10 @@
       const s = await api("/api/settings");
       const ed = s.editable;
       $("s-symbols").value = (ed.symbols || []).join(" ");
-      $("s-fast").value = ed.strategy?.fast ?? "";
-      $("s-slow").value = ed.strategy?.slow ?? "";
+      await ensureStrategies();
+      savedStrategy = ed.strategy || {};
+      fillStrategySelect($("s-strategy"), savedStrategy.name);
+      renderParams("s", savedStrategy.name, savedStrategy);
       for (const k of RISK) {
         const el = $("s-" + k), v = ed.risk?.[k];
         el.value = v == null ? "" : el.hasAttribute("data-pct") ? +(v * 100).toFixed(4) : v;
@@ -394,7 +396,7 @@
     }
     const body = {
       symbols: $("s-symbols").value.split(/[\s,]+/).filter(Boolean),
-      strategy: { fast: +$("s-fast").value, slow: +$("s-slow").value },
+      strategy: { name: $("s-strategy").value, ...readParams("s-params") },
       risk,
       loop: { interval_minutes: +$("s-interval_minutes").value, market_hours_only: $("s-market_hours_only").checked },
     };
@@ -403,33 +405,74 @@
     catch (err) { msg.textContent = err.message; msg.className = "small down"; }
   });
 
+  // ---------------------------------------------------------------- strategies (shared)
+  let STRATS = null, OBJECTIVES = {}, savedStrategy = {};
+  async function ensureStrategies() {
+    if (STRATS) return;
+    const r = await api("/api/strategies");
+    STRATS = r.strategies; OBJECTIVES = r.objectives; savedStrategy = r.current || {};
+  }
+  const stratByName = (n) => STRATS.find((x) => x.name === n) || STRATS[0];
+  function fillStrategySelect(sel, current) {
+    sel.innerHTML = STRATS.map((x) => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join("");
+    sel.value = current && STRATS.some((x) => x.name === current) ? current : STRATS[0].name;
+  }
+  // prefix "s" -> #s-params/#s-strategy-desc, "bt" -> #bt-params/#bt-strategy-desc
+  function renderParams(prefix, name, values = {}) {
+    const st = stratByName(name);
+    $(prefix + "-strategy-desc").textContent = st.description;
+    $(prefix + "-params").innerHTML = st.params.map((p) => {
+      const v = values[p.key] ?? p.default;
+      return `<label>${esc(p.label)}<input data-key="${esc(p.key)}" type="number" required
+        min="${p.min}" max="${p.max}" step="${p.integer ? 1 : 0.5}" value="${esc(v)}"></label>`;
+    }).join("");
+  }
+  function readParams(containerId) {
+    const out = {};
+    $(containerId).querySelectorAll("input[data-key]").forEach((i) => { if (i.value !== "") out[i.dataset.key] = +i.value; });
+    return out;
+  }
+  $("s-strategy").addEventListener("change", (e) => renderParams("s", e.target.value, savedStrategy));
+  $("bt-strategy").addEventListener("change", (e) => renderParams("bt", e.target.value, savedStrategy));
+
   // ---------------------------------------------------------------- backtest
+  const COLORS = { sma_crossover: "#3b82f6", trend_filter: "#22c55e", rsi_reversion: "#f5a524", breakout: "#a78bfa",
+                   value: "#3b82f6", buy_and_hold: "#8b97ad", bh: "#8b97ad" };
   let btInit = false;
   async function initBacktest() {
     if (btInit) return;
     btInit = true;
     try {
+      await ensureStrategies();
       const s = await api("/api/settings");
+      savedStrategy = s.editable.strategy || savedStrategy;
       $("bt-symbols").value = (s.editable.symbols || []).join(" ");
-      $("bt-fast").value = s.editable.strategy?.fast ?? 20;
-      $("bt-slow").value = s.editable.strategy?.slow ?? 50;
       $("bt-start").value = "2018-01-01";
+      fillStrategySelect($("bt-strategy"), savedStrategy.name);
+      renderParams("bt", $("bt-strategy").value, savedStrategy);
+      fillStrategySelect($("opt-strategy"), savedStrategy.name);
+      $("opt-objective").innerHTML = Object.entries(OBJECTIVES).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
     } catch { btInit = false; }
   }
+  const btRange = () => ({
+    symbols: $("bt-symbols").value.split(/[\s,]+/).filter(Boolean),
+    start: $("bt-start").value || null, end: $("bt-end").value || null,
+  });
 
-  let chartData = null;
-  $("bt-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
+  let chartData = null, chartSeries = [];
+  function setChart(rows, series) {
+    chartData = rows; chartSeries = series;
+    $("bt-legend").innerHTML = series.map((x) =>
+      `<span class="key" style="background:${x.color}"></span>${esc(x.label)}`).join(" ");
+    drawChart();
+  }
+
+  async function runSingle(strategyName, params) {
     const btn = $("bt-run");
     btn.disabled = true; btn.textContent = "Running…";
     $("bt-error").textContent = "";
     try {
-      const body = {
-        symbols: $("bt-symbols").value.split(/[\s,]+/).filter(Boolean),
-        start: $("bt-start").value || null, end: $("bt-end").value || null,
-        fast: +$("bt-fast").value || null, slow: +$("bt-slow").value || null,
-      };
-      const r = await api("/api/backtest", { method: "POST", body });
+      const r = await api("/api/backtest", { method: "POST", body: { ...btRange(), strategy: strategyName, params } });
       const p = r.portfolio, b = r.buy_and_hold;
       $("bt-ret").innerHTML = `<span class="${cls(p.total_return_pct)}">${esc(pct(p.total_return_pct))}</span>`;
       $("bt-ret-sub").textContent = `${pct(p.cagr_pct)} / yr · max drop ${pct(p.max_drawdown_pct, false)}`;
@@ -442,13 +485,127 @@
         <td class="num">${esc(pct(m.max_drawdown_pct, false))}</td><td class="num">${esc(m.trades)}</td>
         <td class="num">${m.win_rate_pct == null ? "—" : esc(m.win_rate_pct) + "%"}</td></tr>`).join("");
       if (Object.keys(r.skipped || {}).length) $("bt-error").textContent = "Skipped (no data): " + Object.keys(r.skipped).join(", ");
+      for (const id of ["bt-single-cards", "bt-symbols-card"]) $(id).classList.remove("hidden");
+      $("bt-compare-card").classList.add("hidden");
       $("bt-results").classList.remove("hidden");
-      chartData = r.equity;
-      drawChart();
+      setChart(r.equity, [{ key: "bh", label: "Buy & hold", color: COLORS.bh, width: 1.5 },
+                          { key: "value", label: r.strategy.label, color: COLORS.value, width: 2.25 }]);
     } catch (err) { if (err.message !== "Unauthorized") $("bt-error").textContent = err.message; }
     finally { btn.disabled = false; btn.textContent = "Run backtest"; }
+  }
+
+  $("bt-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    runSingle($("bt-strategy").value, readParams("bt-params"));
   });
 
+  $("bt-compare").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = "Comparing…";
+    $("bt-error").textContent = "";
+    try {
+      const r = await api("/api/backtest/compare", { method: "POST", body: btRange() });
+      const rows = [...r.results.map((x) => ({ ...x, m: x.metrics })),
+                    { name: "buy_and_hold", label: "Buy & hold", m: r.buy_and_hold, params: null }];
+      const best = Math.max(...r.results.map((x) => x.metrics.sharpe ?? -1e9));
+      $("bt-compare-table").querySelector("tbody").innerHTML = rows.map((x) => {
+        const m = x.m;
+        const p = x.params ? Object.entries(x.params).map(([k, v]) => `${k.replace(/^(rsi|breakout|trend)_/, "")} ${v}`).join(", ") : "";
+        return `<tr><td><span class="key" style="background:${COLORS[x.name]}"></span> <b>${esc(x.label)}</b>
+            ${x.name !== "buy_and_hold" && m.sharpe === best ? ' <span class="badge paper">best Sharpe</span>' : ""}
+            <br><span class="small muted">${esc(p)}</span></td>
+          <td class="num ${cls(m.total_return_pct)}">${esc(pct(m.total_return_pct))}</td>
+          <td class="num">${esc(pct(m.cagr_pct))}</td><td class="num">${esc(pct(m.max_drawdown_pct, false))}</td>
+          <td class="num">${esc(m.sharpe)}</td><td class="num">${esc(m.trades ?? "—")}</td>
+          <td class="num">${m.win_rate_pct == null ? "—" : esc(m.win_rate_pct) + "%"}</td></tr>`;
+      }).join("");
+      const first = r.equity[0]?.date, last = r.equity[r.equity.length - 1]?.date;
+      $("bt-compare-sub").textContent = `Same symbols, dates and risk limits for every strategy (${first} → ${last}). ` +
+        "Each uses its saved settings or defaults. Sharpe = return per unit of risk; higher is better.";
+      if (Object.keys(r.skipped || {}).length) $("bt-error").textContent = "Skipped (no data): " + Object.keys(r.skipped).join(", ");
+      for (const id of ["bt-single-cards", "bt-symbols-card"]) $(id).classList.add("hidden");
+      $("bt-compare-card").classList.remove("hidden");
+      $("bt-results").classList.remove("hidden");
+      setChart(r.equity, [{ key: "buy_and_hold", label: "Buy & hold", color: COLORS.buy_and_hold, width: 1.5, dash: [5, 4] },
+        ...r.results.map((x) => ({ key: x.name, label: x.label, color: COLORS[x.name], width: 2 }))]);
+      $("bt-compare-card").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) { if (err.message !== "Unauthorized") $("bt-error").textContent = err.message; }
+    finally { btn.disabled = false; btn.textContent = "Compare all strategies"; }
+  });
+
+  // ---------------------------------------------------------------- optimize
+  let lastOpt = null;
+  $("opt-run").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    $("opt-error").textContent = "";
+    $("opt-result").classList.add("hidden");
+    btn.disabled = true;
+    try {
+      const body = { ...btRange(), strategy: $("opt-strategy").value, objective: $("opt-objective").value,
+                     trials: +$("opt-trials").value || 100, train_frac: (+$("opt-train").value || 70) / 100 };
+      const { job_id } = await api("/api/optimize", { method: "POST", body });
+      $("opt-progress").classList.remove("hidden");
+      for (;;) {
+        await new Promise((res) => setTimeout(res, 700));
+        const j = await api(`/api/optimize/${job_id}`);
+        $("opt-bar").style.width = Math.round((j.done / Math.max(j.total, 1)) * 100) + "%";
+        $("opt-progress-text").textContent = `Trying settings… ${j.done}/${j.total}` +
+          (j.best != null ? ` · best training score so far ${j.best}` : "");
+        if (j.status === "done") { showOpt(j.result); break; }
+        if (j.status === "error") throw new Error(j.error);
+      }
+    } catch (err) { if (err.message !== "Unauthorized") $("opt-error").textContent = err.message; }
+    finally { btn.disabled = false; $("opt-progress").classList.add("hidden"); }
+  });
+
+  function showOpt(r) {
+    lastOpt = r;
+    const v = $("opt-verdict");
+    if (r.holds_up) {
+      v.className = "banner ok";
+      v.textContent = "The optimized settings also beat the defaults on the unseen test period.";
+    } else {
+      v.className = "banner warn";
+      v.textContent = "The improvement didn't hold up on the unseen test period. The defaults are probably the safer choice.";
+    }
+    $("opt-periods").textContent = `${r.label} · goal: ${r.objective_label} · ${r.trials} settings tried. ` +
+      `Training: ${r.train_period[0]} → ${r.train_period[1]}. Test (unseen): ${r.test_period[0]} → ${r.test_period[1]}.`;
+    const fmtP = (p) => Object.entries(p).map(([k, x]) => `${k.replace(/^(rsi|breakout|trend)_/, "")} ${x}`).join(", ");
+    const sc = (x) => (x == null ? "—" : x);
+    const row = (label, params, d) => `<tr><td><b>${label}</b></td><td class="small">${esc(params)}</td>
+      <td class="num hide-sm">${esc(sc(d.train_score))}</td><td class="num"><b>${esc(sc(d.test_score))}</b></td>
+      <td class="num ${cls(d.test.total_return_pct)}">${esc(pct(d.test.total_return_pct))}</td>
+      <td class="num hide-sm">${esc(pct(d.test.max_drawdown_pct, false))}</td></tr>`;
+    const bh = r.buy_and_hold_test;
+    $("opt-table").querySelector("tbody").innerHTML =
+      row("Default", fmtP(r.default_params), r.default) +
+      row("Optimized", fmtP(r.best_params), r.optimized) +
+      `<tr><td><b>Buy &amp; hold</b></td><td></td><td class="hide-sm"></td><td></td>
+        <td class="num ${cls(bh.total_return_pct)}">${esc(pct(bh.total_return_pct))}</td>
+        <td class="num hide-sm">${esc(pct(bh.max_drawdown_pct, false))}</td></tr>`;
+    $("opt-warnings").innerHTML = r.warnings.map((w) => `<li>${esc(w)}</li>`).join("");
+    $("opt-apply").className = "btn " + (r.holds_up ? "primary" : "");
+    $("opt-result").classList.remove("hidden");
+  }
+
+  $("opt-apply").addEventListener("click", async () => {
+    if (!lastOpt) return;
+    if (!lastOpt.holds_up && !confirm("These settings did not hold up on the unseen test period. Use them anyway?")) return;
+    try {
+      await api("/api/settings", { method: "PUT", body: { strategy: { name: lastOpt.strategy, ...lastOpt.best_params } } });
+      savedStrategy = { ...savedStrategy, name: lastOpt.strategy, ...lastOpt.best_params };
+      toast(`Saved: the bot will now use ${lastOpt.label} with the optimized settings.`);
+    } catch (err) { if (err.message !== "Unauthorized") toast(err.message, true); }
+  });
+  $("opt-backtest").addEventListener("click", () => {
+    if (!lastOpt) return;
+    $("bt-strategy").value = lastOpt.strategy;
+    renderParams("bt", lastOpt.strategy, lastOpt.best_params);
+    runSingle(lastOpt.strategy, lastOpt.best_params);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+
+  // ---------------------------------------------------------------- chart
   function drawChart(hoverX = null) {
     const cv = $("bt-chart");
     if (!chartData || !cv.offsetWidth) return;
@@ -459,14 +616,13 @@
     c.scale(dpr, dpr);
     c.clearRect(0, 0, W, H);
     const pad = { l: 62, r: 12, t: 10, b: 26 };
-    const vals = chartData.flatMap((d) => [d.value, d.bh]).filter((v) => v != null);
+    const vals = chartData.flatMap((d) => chartSeries.map((sr) => d[sr.key])).filter((v) => v != null);
     let lo = Math.min(...vals), hi = Math.max(...vals);
     const span = hi - lo || 1; lo -= span * 0.05; hi += span * 0.05;
     const n = chartData.length;
     const x = (i) => pad.l + (i / Math.max(n - 1, 1)) * (W - pad.l - pad.r);
     const y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
 
-    // grid + y labels
     c.font = "11px system-ui, sans-serif"; c.fillStyle = "#8b97ad"; c.strokeStyle = "rgba(36,48,73,.8)"; c.lineWidth = 1;
     c.textAlign = "right"; c.textBaseline = "middle";
     for (let k = 0; k <= 4; k++) {
@@ -474,7 +630,6 @@
       c.beginPath(); c.moveTo(pad.l, yy); c.lineTo(W - pad.r, yy); c.stroke();
       c.fillText("$" + (v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : Math.round(v / 1000) + "k"), pad.l - 8, yy);
     }
-    // x labels (years)
     c.textAlign = "center"; c.textBaseline = "top";
     let lastYear = null, lastX = -1e9;
     chartData.forEach((d, i) => {
@@ -482,13 +637,18 @@
       if (yr !== lastYear && x(i) - lastX > 40) { c.fillText(yr, x(i), H - pad.b + 8); lastX = x(i); }
       lastYear = yr;
     });
-    const line = (key, color, width) => {
-      c.beginPath(); c.strokeStyle = color; c.lineWidth = width; c.lineJoin = "round";
-      chartData.forEach((d, i) => { if (d[key] == null) return; i ? c.lineTo(x(i), y(d[key])) : c.moveTo(x(i), y(d[key])); });
+    for (const sr of chartSeries) {
+      c.beginPath(); c.strokeStyle = sr.color; c.lineWidth = sr.width || 2; c.lineJoin = "round";
+      c.setLineDash(sr.dash || []);
+      let started = false;
+      chartData.forEach((d, i) => {
+        if (d[sr.key] == null) return;
+        started ? c.lineTo(x(i), y(d[sr.key])) : c.moveTo(x(i), y(d[sr.key]));
+        started = true;
+      });
       c.stroke();
-    };
-    line("bh", "#8b97ad", 1.5);
-    line("value", "#3b82f6", 2.25);
+    }
+    c.setLineDash([]);
 
     const tip = $("chart-tip");
     if (hoverX == null) { tip.classList.add("hidden"); return; }
@@ -496,14 +656,16 @@
     const d = chartData[i];
     c.strokeStyle = "rgba(230,235,245,.35)"; c.lineWidth = 1;
     c.beginPath(); c.moveTo(x(i), pad.t); c.lineTo(x(i), H - pad.b); c.stroke();
-    for (const [k, col] of [["value", "#3b82f6"], ["bh", "#8b97ad"]]) {
-      if (d[k] == null) continue;
-      c.fillStyle = col; c.beginPath(); c.arc(x(i), y(d[k]), 4, 0, Math.PI * 2); c.fill();
+    for (const sr of chartSeries) {
+      if (d[sr.key] == null) continue;
+      c.fillStyle = sr.color; c.beginPath(); c.arc(x(i), y(d[sr.key]), 3.5, 0, Math.PI * 2); c.fill();
     }
-    tip.innerHTML = `<b>${esc(d.date)}</b><br><span style="color:#3b82f6">Strategy</span> ${esc(money(d.value))}<br><span class="muted">Buy &amp; hold</span> ${esc(money(d.bh))}`;
+    const lines = [...chartSeries].filter((sr) => d[sr.key] != null).sort((a, b) => d[b.key] - d[a.key])
+      .map((sr) => `<span style="color:${sr.color}">●</span> ${esc(sr.label)} ${esc(money(d[sr.key]))}`);
+    tip.innerHTML = `<b>${esc(d.date)}</b><br>` + lines.join("<br>");
     tip.classList.remove("hidden");
     const tx = x(i) + 12 + tip.offsetWidth > W ? x(i) - tip.offsetWidth - 12 : x(i) + 12;
-    tip.style.left = tx + "px"; tip.style.top = pad.t + "px";
+    tip.style.left = Math.max(0, tx) + "px"; tip.style.top = pad.t + "px";
   }
   const cv = $("bt-chart");
   const hover = (e) => { const r = cv.getBoundingClientRect(); drawChart((e.touches ? e.touches[0].clientX : e.clientX) - r.left); };

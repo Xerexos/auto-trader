@@ -150,8 +150,20 @@ class BacktestRequest(BaseModel):
     symbols: list[str] | None = None
     start: str | None = None
     end: str | None = None
-    fast: int | None = Field(None, ge=1)
+    strategy: str | None = None
+    params: dict | None = None
+    fast: int | None = Field(None, ge=1)     # kept for older app versions
     slow: int | None = Field(None, ge=2)
+
+
+class OptimizeRequest(BaseModel):
+    strategy: str
+    symbols: list[str] | None = None
+    start: str | None = None
+    end: str | None = None
+    trials: int = Field(100, ge=5, le=500)
+    objective: str = "sharpe"
+    train_frac: float = Field(0.7, ge=0.3, le=0.9)
 
 
 def _num(x):
@@ -307,10 +319,13 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
             if not syms or not all(s.replace(".", "").replace("-", "").isalnum() and len(s) <= 10 for s in syms):
                 raise HTTPException(400, "Symbols must be ticker symbols like AAPL, BRK.B")
             clean["symbols"] = syms
-        st = clean.get("strategy", {})
-        cur = bot.cfg()["strategy"]
-        if int(st.get("fast", cur["fast"])) >= int(st.get("slow", cur["slow"])):
-            raise HTTPException(400, "Fast average must be shorter than slow average")
+        if "strategy" in clean:
+            from autotrader.config import _merge as _m
+            from autotrader.strategies import build_strategy
+            try:
+                build_strategy(_m(bot.cfg()["strategy"], clean["strategy"]))
+            except (ValueError, TypeError) as e:
+                raise HTTPException(400, str(e))
         for k, v in clean.get("risk", {}).items():
             if not isinstance(v, (int, float)) or v < 0:
                 raise HTTPException(400, f"{k} must be a non-negative number")
@@ -405,6 +420,93 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
         log.warning("Broker switched from %s to %s from the app (mode: %s).", cfg["broker"], bid, target_mode)
         return _broker_list()
 
+    def _load(symbols, start, end):
+        from autotrader.data import get_history
+        cfg = bot.cfg()
+        symbols = [s.upper() for s in (symbols or cfg["symbols"])][:20]
+        histories, skipped = {}, {}
+        for s in symbols:
+            try:
+                histories[s] = get_history(s, cfg["data"], start=start or cfg["backtest"]["start"],
+                                           end=end or cfg["backtest"]["end"])
+            except Exception as e:
+                skipped[s] = str(e)
+        if not histories:
+            raise HTTPException(400, f"No price data loaded: {skipped}")
+        return histories, skipped
+
+    def _downsample(series_by_key: dict, n: int = 400) -> list[dict]:
+        import pandas as pd
+        df = pd.concat(series_by_key, axis=1).ffill()
+        step = max(1, len(df) // n)
+        idx = list(range(0, len(df), step))
+        if idx[-1] != len(df) - 1:
+            idx.append(len(df) - 1)
+        out = []
+        for i in idx:
+            row = {"date": df.index[i].date().isoformat()}
+            for k in df.columns:
+                v = df.iloc[i][k]
+                row[k] = None if pd.isna(v) else round(float(v), 2)
+            out.append(row)
+        return out
+
+    @app.get("/api/strategies", dependencies=A)
+    def strategies():
+        from autotrader.optimize import OBJECTIVES
+        from autotrader.strategies import catalog
+        return {"strategies": catalog(), "objectives": OBJECTIVES, "current": bot.cfg()["strategy"]}
+
+    @app.post("/api/backtest/compare", dependencies=A)
+    def backtest_compare(req: BacktestRequest):
+        from autotrader.optimize import compare
+        histories, skipped = _load(req.symbols, req.start, req.end)
+        c = compare(histories, bot.cfg())
+        curves = {**c["curves"], "buy_and_hold": c["bh_curve"]}
+        return {"results": c["results"], "buy_and_hold": c["buy_and_hold"], "skipped": skipped,
+                "equity": _downsample(curves)}
+
+    jobs: dict[str, dict] = {}
+
+    @app.post("/api/optimize", dependencies=A)
+    def optimize_start(req: OptimizeRequest):
+        from autotrader.optimize import OBJECTIVES, optimize
+        from autotrader.strategies import REGISTRY
+        if req.strategy not in REGISTRY:
+            raise HTTPException(400, "Unknown strategy")
+        if req.objective not in OBJECTIVES:
+            raise HTTPException(400, "Unknown objective")
+        if any(j["status"] == "running" for j in jobs.values()):
+            raise HTTPException(409, "An optimization is already running.")
+        histories, skipped = _load(req.symbols, req.start, req.end)
+        job_id = secrets.token_hex(6)
+        job = {"id": job_id, "status": "running", "done": 0, "total": req.trials, "best": None,
+               "result": None, "error": None, "skipped": skipped}
+        jobs.clear()
+        jobs[job_id] = job
+
+        def progress(done, total, best):
+            job.update(done=done, total=total, best=best)
+
+        def run():
+            try:
+                job["result"] = optimize(histories, bot.cfg(), req.strategy, trials=req.trials,
+                                         objective=req.objective, train_frac=req.train_frac, progress=progress)
+                job["status"] = "done"
+                log.info("Optimization of %s finished: %s", req.strategy, job["result"]["best_params"])
+            except Exception as e:
+                job.update(status="error", error=str(e))
+                log.exception("Optimization failed")
+
+        threading.Thread(target=run, name="optimize", daemon=True).start()
+        return {"job_id": job_id}
+
+    @app.get("/api/optimize/{job_id}", dependencies=A)
+    def optimize_status(job_id: str):
+        if job_id not in jobs:
+            raise HTTPException(404, "No such optimization")
+        return jobs[job_id]
+
     @app.post("/api/backtest", dependencies=A)
     def backtest(req: BacktestRequest):
         from autotrader.backtest import run_backtest
@@ -413,24 +515,18 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
 
         cfg = bot.cfg()
         strat_cfg = dict(cfg["strategy"])
+        if req.strategy:
+            strat_cfg["name"] = req.strategy
+        strat_cfg.update(req.params or {})
         if req.fast:
             strat_cfg["fast"] = req.fast
         if req.slow:
             strat_cfg["slow"] = req.slow
         try:
             strategy = build_strategy(strat_cfg)
-        except ValueError as e:
+        except (ValueError, TypeError) as e:
             raise HTTPException(400, str(e))
-        symbols = [s.upper() for s in (req.symbols or cfg["symbols"])][:20]
-        start = req.start or cfg["backtest"]["start"]
-        histories, skipped = {}, {}
-        for s in symbols:
-            try:
-                histories[s] = get_history(s, cfg["data"], start=start, end=req.end or cfg["backtest"]["end"])
-            except Exception as e:
-                skipped[s] = str(e)
-        if not histories:
-            raise HTTPException(400, f"No price data loaded: {skipped}")
+        histories, skipped = _load(req.symbols, req.start, req.end)
         res = run_backtest(histories, strategy, cfg)
         eq = res["equity"]
         step = max(1, len(eq) // 400)
@@ -439,7 +535,7 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
             idx.append(len(eq) - 1)
         bh = _buy_hold_curve(histories, cfg, res["sleeve_weight"])
         return {
-            "strategy": strat_cfg, "skipped": skipped,
+            "strategy": {"name": strategy.name, "label": strategy.label, **strategy.params()}, "skipped": skipped,
             "portfolio": res["portfolio"], "buy_and_hold": res["buy_and_hold"],
             "per_symbol": res["per_symbol"],
             "equity": [{"date": eq.index[i].date().isoformat(), "value": round(float(eq.iloc[i]), 2),

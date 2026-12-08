@@ -35,18 +35,21 @@ class SleeveResult:
 
 def run_sleeve(symbol: str, bars: pd.DataFrame, strategy: Strategy, capital: float,
                stop_loss_pct: float = 0.0, commission: float = 0.0,
-               slippage_pct: float = 0.0) -> SleeveResult:
-    target = strategy.target(bars)
+               slippage_pct: float = 0.0, eval_start: pd.Timestamp | None = None) -> SleeveResult:
+    """Simulate one symbol. With `eval_start`, indicators use all earlier bars as
+    history but trading (and the equity curve) only starts at eval_start."""
+    target = strategy.target(bars).to_numpy()
+    first = 0 if eval_start is None else int(bars.index.searchsorted(pd.Timestamp(eval_start)))
     cash, shares, avg_cost = float(capital), 0, 0.0
     stopped = False  # blocks re-entry after a stop-out until signal resets
     trades: list[Trade] = []
     equity = []
 
     opens, lows, closes = bars["Open"].values, bars["Low"].values, bars["Close"].values
-    for i in range(len(bars)):
+    for i in range(first, len(bars)):
         dt = bars.index[i]
-        if i > 0:
-            want = target.iloc[i - 1]
+        if i > first:
+            want = target[i - 1]
             if want == 0:
                 stopped = False
             # stop-loss: check intrabar low against stop price
@@ -70,7 +73,7 @@ def run_sleeve(symbol: str, bars: pd.DataFrame, strategy: Strategy, capital: flo
                 trades.append(Trade(symbol, dt, "SELL", shares, px, "signal"))
                 shares, avg_cost = 0, 0.0
         equity.append(cash + shares * closes[i])
-    return SleeveResult(symbol, pd.Series(equity, index=bars.index, name=symbol), trades)
+    return SleeveResult(symbol, pd.Series(equity, index=bars.index[first:], name=symbol), trades)
 
 
 def metrics(equity: pd.Series, trades: list[Trade] | None = None) -> dict:
@@ -108,25 +111,38 @@ def metrics(equity: pd.Series, trades: list[Trade] | None = None) -> dict:
     return out
 
 
-def run_backtest(histories: dict[str, pd.DataFrame], strategy: Strategy, cfg: dict) -> dict:
+def sleeve_weight(n: int, risk: dict) -> float:
+    w = min(1.0 / n, float(risk["max_position_pct"]))
+    return min(w, float(risk["max_total_exposure_pct"]) / n)
+
+
+def buy_and_hold(histories: dict[str, pd.DataFrame], cfg: dict, eval_start=None) -> pd.Series:
+    initial = float(cfg["paper"]["starting_cash"])
+    w = sleeve_weight(len(histories), cfg["risk"])
+    parts = []
+    for b in histories.values():
+        c = b["Close"] if eval_start is None else b["Close"][b.index >= pd.Timestamp(eval_start)]
+        parts.append(c / c.iloc[0] * initial * w)
+    return pd.concat(parts, axis=1).ffill().bfill().sum(axis=1) + initial * (1 - w * len(histories))
+
+
+def run_backtest(histories: dict[str, pd.DataFrame], strategy: Strategy, cfg: dict,
+                 eval_start=None) -> dict:
     risk, bt = cfg["risk"], cfg["backtest"]
     initial = float(cfg["paper"]["starting_cash"])
     n = len(histories)
-    weight = min(1.0 / n, float(risk["max_position_pct"]))
-    weight = min(weight, float(risk["max_total_exposure_pct"]) / n)
+    weight = sleeve_weight(n, risk)
     sleeves = {s: run_sleeve(s, bars, strategy, initial * weight,
                              stop_loss_pct=float(risk["stop_loss_pct"]),
                              commission=float(bt["commission"]),
-                             slippage_pct=float(bt["slippage_pct"]))
+                             slippage_pct=float(bt["slippage_pct"]), eval_start=eval_start)
                for s, bars in histories.items()}
     curves = pd.concat([r.equity for r in sleeves.values()], axis=1).ffill().bfill()
     unallocated = initial * (1 - weight * n)
     portfolio = curves.sum(axis=1) + unallocated
     all_trades = sorted((t for r in sleeves.values() for t in r.trades), key=lambda t: t.date)
 
-    # buy & hold benchmark with the same sleeve sizes
-    bh = pd.concat([(b["Close"] / b["Close"].iloc[0]) * initial * weight for b in histories.values()],
-                   axis=1).ffill().bfill().sum(axis=1) + unallocated
+    bh = buy_and_hold(histories, cfg, eval_start)  # same sleeve sizes
 
     return {
         "portfolio": metrics(portfolio, all_trades),
