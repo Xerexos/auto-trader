@@ -32,6 +32,7 @@ DEFAULTS: dict[str, Any] = {
     "webull": {"paper": True},
     "loop": {"interval_minutes": 15, "market_hours_only": True},
     "backtest": {"start": "2018-01-01", "end": None, "commission": 0.0, "slippage_pct": 0.0005},
+    "smart_money": {"sec_user_agent": None, "top_institutions": 200, "insider_days": 90, "cusips": {}},
     "kill_switch_file": "KILL",
     "state_dir": "state",
     "log_dir": "logs",

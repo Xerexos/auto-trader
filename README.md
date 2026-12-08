@@ -34,7 +34,8 @@ python -m autotrader run                      # keep running every 15 min during
 | `run [--once]` | Runs the trading loop. With `--once` it runs a single cycle, which is handy with cron or Task Scheduler. |
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
-| `serve [--host 0.0.0.0] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. |
+| `serve [--tailscale] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. `--tailscale` publishes it privately to your phone over Tailscale (see [Android app](#android-app)). |
+| `smart-money AAPL NVDA [--market] [--refresh] [--top 200]` | Shows what insiders, the largest institutions and short sellers are doing in each stock (see [Smart money](#smart-money)). `--refresh` downloads the latest institutional data; `--market` lists what the largest institutions bought and sold most. |
 | `robinhood-login` | Logs in to Robinhood once and saves the session. Do this before choosing Robinhood in the app. |
 | `schwab-login` | Logs in to Schwab. Schwab requires this again every 7 days. |
 | `webull-login` | Logs in to Webull once (verification code and security question). The session is saved for later runs. |
@@ -73,6 +74,35 @@ Each cycle, for each symbol, the bot does the following:
 Be realistic about this. Optimizing on past prices often finds settings that fit the past and fail later, and in tests on sample data a plain buy-and-hold often beat every strategy. Use it to rule settings out, not as a promise of returns.
 
 To add your own strategy, subclass `autotrader.strategies.base.Strategy`, then register it in `autotrader/strategies/__init__.py`. The `target(bars)` method returns 1 (long) or 0 (flat) for each bar. List its settings in `PARAMS` (each a `Param` with a range) so the dashboard, `--param` and the optimizer pick them up automatically.
+
+## Smart money
+
+The **Smart money** page (and the `smart-money` command) answers "what are the big players doing?" for a stock, using free public filings. Everything here is reported **with a delay**, so use it as background, not as a trading signal on its own.
+
+| Source | What it shows | How fresh |
+|---|---|---|
+| **Company insiders** (SEC Form 4) | Open-market buys and sales by officers, directors and 10% owners, with sales under pre-scheduled 10b5-1 plans marked. Several insiders buying with their own money is the most meaningful pattern. | Filed within 2 business days |
+| **Short sellers** (FINRA) | Shares sold short, change over about a month, the short share of all shares, days to cover (how crowded the short is), and the short share of daily volume. | Short interest twice a month, about 1–2 weeks late; short volume daily |
+| **Largest institutions** (SEC Form 13F) | Of the largest 200 money managers by size (you can choose 50–300), how many hold the stock, how many bought, added, trimmed or sold out, the net change, and how many hold puts and calls on it. | Quarterly, filed up to 45 days after the quarter ends. The SEC's bulk files appear a few weeks after that, so this can be 3–5 months old. |
+
+The page also shows **what the largest institutions are doing** across the market: their biggest net buys and sells, the most popular new positions, and the biggest increases in put options.
+
+**Set up:**
+1. Add your name and email to `.env`. The SEC requires this, and it's only sent to sec.gov:
+   ```
+   SEC_USER_AGENT="Jane Doe jane@example.com"
+   ```
+2. Click **Download latest data** on the Smart money page, or run `python -m autotrader smart-money --refresh`. This downloads the two newest quarterly 13F files from the SEC (about 100 MB each) and boils them down to about 20 MB in `state/smartmoney/`. It takes about a minute and briefly needs about 1 GB of memory. Click it again after each quarter's data comes out (in mid-March, June, September and December).
+
+Insider and short data are fetched live when you look up a stock, and cached.
+
+**Be aware:**
+- **13F filings show only long positions**, never short sales. They're filed late, and the largest filers are mostly index funds and banks, whose changes partly reflect money moving in and out of index funds.
+- **Puts are not always bets on a fall.** Institutions often hold them as a hedge against stock they own.
+- **Raw 13F data has errors.** Some managers report values in the wrong units, or mix up shares and dollars. Filings whose prices don't match the market are left out (the page shows how many), and stock splits are adjusted for.
+- **Corporate actions can look like trades.** A merger, spin-off or ticker change can make everyone "sell" one security and "buy" another; these are marked.
+- **Ticker matching is approximate.** 13F filings identify stocks by CUSIP, not ticker. Common ETFs and dual-class stocks (GOOG/GOOGL, BRK-A/BRK-B) are mapped explicitly, and other stocks are matched by company name. If a stock with several share classes might be matched to the wrong one, the page says so. You can pin a stock to the right CUSIP in `config.yaml` under `smart_money: cusips:`.
+- The "Leans bullish/bearish" label just counts rule-of-thumb signals. It's not a prediction.
 
 ## Brokers
 
@@ -157,6 +187,7 @@ You can choose your own token by setting `AUTOTRADER_WEB_TOKEN` in `.env`. Other
 | **Trades** | Read the full trade journal: PAPER, DRY-RUN or LIVE, and why each trade happened. |
 | **Backtest** | Test any strategy on any symbols and dates against buy-and-hold, compare all strategies on one chart, and run the machine-learning optimizer. |
 | **Settings** | Change symbols, the strategy and its settings, risk limits and the schedule. |
+| **Smart money** | Look up what company insiders, the largest institutions and short sellers are doing in a stock, and what the largest institutions bought and sold most last quarter. |
 | **Brokers** | See which brokers are set up, test a connection (read-only) and switch brokers. Switching only works while the bot is stopped. A broker that would trade real money needs you to type its name to confirm. |
 | **Logs** | Watch the bot's activity as it happens. |
 
@@ -173,15 +204,27 @@ The Android app is in `mobile/`. It's the same dashboard packaged as a real app 
 2. Download the **auto-trader-android** file. It's a zip containing `app-debug.apk`.
 3. Copy the APK to your phone and open it. Android will ask you to allow installs from that source.
 
-**Connect it to your bot:**
-1. On the computer that runs the bot, start the server so your phone can reach it:
+**Connect it to your bot with Tailscale (recommended).** [Tailscale](https://tailscale.com/download) is a free app that puts your computer and phone on a private, encrypted network, so the app works at home, at work or on mobile data, and nothing is opened to the internet.
+1. Install Tailscale on the computer that runs the bot and on your phone, and log in to both with the same account.
+2. *(Recommended)* In the [Tailscale admin console](https://login.tailscale.com/admin/dns), on the **DNS** page, turn on **MagicDNS** and **HTTPS Certificates**. This gives the bot a proper `https://` address.
+3. Start the server with Tailscale:
    ```bash
-   python -m autotrader serve --host 0.0.0.0
+   python -m autotrader serve --tailscale
    ```
-2. Find that computer's local IP address, such as `192.168.1.20`.
-3. Open the app, enter `http://192.168.1.20:8000` and the access token, then tap **Connect**.
+   It prints the address and access token, for example:
+   ```
+   auto-trader dashboard:  https://my-pc.tail1234.ts.net
+   access token:           ...
+   ```
+4. Open the app on your phone (with the Tailscale app connected), enter that address and the token, then tap **Connect**.
 
-**Away from home:** don't open port 8000 to the internet. Install [Tailscale](https://tailscale.com/) (free) on the computer and the phone, then use the computer's Tailscale address in the app. Your connection stays private and encrypted.
+How it works: the server only listens on the computer itself (`127.0.0.1`), and `tailscale serve` passes requests from your own Tailscale devices to it over HTTPS. When the server stops, the Tailscale address is switched off again (add `--keep-tailscale-serve` to keep it). If HTTPS isn't turned on for your tailnet, `--tailscale` falls back to listening on the computer's Tailscale IP, and the address looks like `http://100.x.y.z:8000`. That address is still only reachable from your own Tailscale devices.
+
+Tips:
+- To keep the bot running when you close the terminal, run it as a service or in `tmux`/`screen`, and set your computer not to sleep.
+- If the Tailscale command isn't on your PATH (common on Windows and macOS), set `TAILSCALE_CLI` to its full path.
+
+**Same Wi-Fi only (without Tailscale):** run `python -m autotrader serve --host 0.0.0.0`, find the computer's local IP address (such as `192.168.1.20`), and enter `http://192.168.1.20:8000` in the app. Don't forward port 8000 on your router.
 
 **Build it yourself:** install Node 20+, JDK 21 and Android Studio, then run:
 ```bash
@@ -223,7 +266,8 @@ autotrader/
   risk.py           risk manager (limits, daily-loss halt, kill switch)
   engine.py         live/paper trading loop and trade journal
   brokers/          paper simulator, Public.com, Schwab, Robinhood, Webull
-  web/              web API (FastAPI) and the dashboard UI (static/)
+  smartmoney/       insiders (SEC Form 4), short interest (FINRA), institutions (SEC 13F)
+  web/              web API (FastAPI), Tailscale helper and the dashboard UI (static/)
 mobile/             Android app (Capacitor) that wraps the dashboard
 .github/workflows/  CI: tests and Android APK build
 tests/              unit tests (no network needed)

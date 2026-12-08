@@ -232,3 +232,19 @@ def test_optimize_job(client):
     assert set(j["result"]["best_params"]) == {"fast", "slow"}
     assert client.get("/api/optimize/nope", headers=H).status_code == 404
     assert client.post("/api/optimize", headers=H, json={"strategy": "x"}).status_code == 400
+
+
+def test_smart_money_endpoints(client, monkeypatch):
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    st = client.get("/api/smart/institutions", headers=H).json()
+    assert st["quarters"] == [] and st["user_agent_set"] is False and st["job"]["status"] == "idle"
+    # the SEC needs a contact before bulk downloads
+    assert client.post("/api/smart/institutions/refresh", headers=H).status_code == 400
+    assert client.get("/api/smart/market", headers=H).json()["missing"] is True
+    assert client.get("/api/smart/symbol/not a symbol!", headers=H).status_code == 400
+
+    import autotrader.smartmoney.report as rep
+    monkeypatch.setattr(rep, "symbol_report", lambda cfg, sym, top: {"symbol": sym, "top": top})
+    r = client.get("/api/smart/symbol/aapl?top=50", headers=H)
+    assert r.status_code == 200 and r.json() == {"symbol": "AAPL", "top": 50}
+    assert client.get("/api/smart/symbol/AAPL", headers={}).status_code == 401

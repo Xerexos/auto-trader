@@ -507,6 +507,80 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
             raise HTTPException(404, "No such optimization")
         return jobs[job_id]
 
+    # ------------------------------------------------------------ smart money
+    smart_cache: dict[tuple, tuple[float, dict]] = {}
+    smart_job: dict = {"status": "idle", "message": "", "progress": None, "error": None}
+
+    def _sm_cached(key, ttl, fn):
+        hit = smart_cache.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+        val = fn()
+        smart_cache[key] = (time.time(), val)
+        return val
+
+    def _sm_ua_ok() -> bool:
+        from autotrader.smartmoney.http import DEFAULT_UA, user_agent
+        return user_agent(bot.cfg()) != DEFAULT_UA
+
+    @app.get("/api/smart/symbol/{symbol}", dependencies=A)
+    def smart_symbol(symbol: str, top: int = 0, fresh: bool = False):
+        from autotrader.smartmoney.report import symbol_report
+        sym = symbol.strip().upper()
+        if not sym or len(sym) > 10 or not all(c.isalnum() or c in ".-" for c in sym):
+            raise HTTPException(400, "Enter a stock symbol like AAPL.")
+        top = max(10, min(top or bot.cfg().get("smart_money", {}).get("top_institutions", 200), 300))
+        if fresh:
+            smart_cache.pop(("sym", sym, top), None)
+        try:
+            return _sm_cached(("sym", sym, top), 900, lambda: symbol_report(bot.cfg(), sym, top))
+        except Exception as e:
+            log.exception("Smart money report failed")
+            raise HTTPException(502, f"Couldn't build the report: {e}")
+
+    @app.get("/api/smart/institutions", dependencies=A)
+    def smart_institutions():
+        from autotrader.smartmoney.institutions import processed
+        from autotrader.smartmoney.report import cache_dir
+        return {"quarters": processed(cache_dir(bot.cfg())), "job": smart_job, "user_agent_set": _sm_ua_ok(),
+                "top_institutions": bot.cfg().get("smart_money", {}).get("top_institutions", 200)}
+
+    @app.post("/api/smart/institutions/refresh", dependencies=A)
+    def smart_refresh():
+        from autotrader.smartmoney import institutions
+        from autotrader.smartmoney.http import Http, user_agent
+        from autotrader.smartmoney.report import cache_dir
+        if smart_job["status"] == "running":
+            raise HTTPException(409, "A download is already running.")
+        if not _sm_ua_ok():
+            raise HTTPException(400, "The SEC requires a contact name and email for downloads. Set "
+                                     "SEC_USER_AGENT=\"Your Name you@example.com\" in .env, then restart the server.")
+        smart_job.update(status="running", message="Starting…", progress=None, error=None)
+
+        def say(msg, frac=None):
+            smart_job.update(message=msg, progress=frac)
+
+        def run():
+            try:
+                institutions.refresh(Http(user_agent(bot.cfg()), timeout=120), cache_dir(bot.cfg()), progress=say)
+                smart_cache.clear()
+                smart_job.update(status="done", message="Institutional data is up to date.", progress=1.0)
+                log.info("13F institutional data refreshed")
+            except Exception as e:
+                smart_job.update(status="error", error=str(e), message="")
+                log.exception("13F refresh failed")
+
+        threading.Thread(target=run, name="13f-refresh", daemon=True).start()
+        return smart_job
+
+    @app.get("/api/smart/market", dependencies=A)
+    def smart_market(top: int = 0):
+        from autotrader.smartmoney.institutions import processed
+        from autotrader.smartmoney.report import cache_dir, market_report
+        top = max(10, min(top or bot.cfg().get("smart_money", {}).get("top_institutions", 200), 300))
+        key = ("mkt", top, tuple(m["processed"] for m in processed(cache_dir(bot.cfg()))))
+        return _sm_cached(key, 3600, lambda: market_report(bot.cfg(), top))
+
     @app.post("/api/backtest", dependencies=A)
     def backtest(req: BacktestRequest):
         from autotrader.backtest import run_backtest

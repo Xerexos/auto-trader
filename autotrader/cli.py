@@ -213,6 +213,68 @@ def cmd_webull_login(cfg: dict, args) -> int:
     return 0
 
 
+def cmd_smart_money(cfg: dict, args) -> int:
+    from autotrader.smartmoney import institutions
+    from autotrader.smartmoney.http import DEFAULT_UA, Http, user_agent
+    from autotrader.smartmoney.report import cache_dir, market_report, symbol_report
+
+    if user_agent(cfg) == DEFAULT_UA:
+        print("Note: set SEC_USER_AGENT=\"Your Name you@example.com\" in .env; the SEC requires a contact "
+              "for downloads.\n")
+    if args.refresh:
+        def say(msg, frac=None):
+            print("\r" + msg.ljust(70), end="", flush=True)
+        institutions.refresh(Http(user_agent(cfg), timeout=120), cache_dir(cfg), progress=say)
+        print()
+    top = args.top or cfg["smart_money"]["top_institutions"]
+    money = lambda v: "—" if v is None else f"${v / 1e9:,.2f}B" if abs(v) >= 1e9 else f"${v / 1e6:,.1f}M"  # noqa: E731
+    if args.market:
+        m = market_report(cfg, top)
+        if not m.get("available"):
+            print(m["reason"], "Run: python -m autotrader smart-money --refresh")
+            return 1
+        print(f"Top {top} institutions, quarter ended {m['period']} vs {m['prev_period']}:")
+        for key, title in (("buys", "Biggest net buys"), ("sells", "Biggest net sells"), ("put_bets", "Biggest new put bets")):
+            print(f"\n{title}:")
+            for r in m[key][:10]:
+                amt = r.get("flow", r.get("change"))
+                print(f"  {(r.get('ticker') or '?'):6} {r['name'][:34]:34} {money(amt):>12}"
+                      + (f"  ({r['buyers']} buying / {r['sellers']} selling)" if "buyers" in r else ""))
+    for sym in args.symbols:
+        r = symbol_report(cfg, sym, top)
+        print(f"\n=== {r['symbol']}  {r['company'] or ''}   overall: {r['lean'].upper()}")
+        for sig in r["signals"]:
+            print(f"  [{sig['tone']}] {sig['text']}")
+        if not r["signals"]:
+            print("  No strong signals.")
+        ins, sh, inst = r["insiders"], r["shorts"], r["institutions"]
+        if ins.get("available"):
+            sm = ins["summary"]
+            print(f"  Insiders ({ins['days']}d): {sm['buys']} buys {money(sm['buy_value'])}, "
+                  f"{sm['sells']} sales {money(sm['sell_value'])}")
+        else:
+            print("  Insiders:", ins.get("reason"))
+        if sh.get("latest"):
+            L = sh["latest"]
+            print(f"  Short interest {L['date']}: {L['short_shares']:,} shares"
+                  + (f" ({sh['pct_of_shares']}% of shares)" if sh.get("pct_of_shares") else "")
+                  + f", {L['days_to_cover']} days to cover")
+        else:
+            print("  Short interest:", sh.get("reason") or "no data")
+        if inst.get("available"):
+            t = inst["top"]
+            print(f"  Top {top} institutions ({inst['period']}): {t['holders']} hold it"
+                  + (f"; {t['new']} new, {t['added']} added, {t['trimmed']} trimmed, {t['sold_out']} sold out; "
+                     f"net {t['net_pct']:+.1f}%" if t.get("net_pct") is not None else ""))
+        else:
+            print("  Institutions:", inst.get("reason"), "" if not inst.get("missing") else
+                  "Run: python -m autotrader smart-money --refresh")
+    if not (args.symbols or args.market or args.refresh):
+        print("Give one or more symbols, --market, or --refresh. See --help.")
+        return 2
+    return 0
+
+
 def cmd_serve(cfg: dict, args) -> int:
     import uvicorn
 
@@ -224,16 +286,38 @@ def cmd_serve(cfg: dict, args) -> int:
     app = create_app(args.config, token=token, extra_origins=args.allow_origin)
     if args.start_bot:
         app.state.bot.start()
-    shown = "localhost" if args.host in ("127.0.0.1", "localhost") else "<this computer's IP address>"
+    ts = None
+    if args.tailscale:
+        from autotrader.web import tailscale
+        try:
+            ts = tailscale.setup(args.port)
+        except tailscale.TailscaleError as e:
+            print(f"\nTailscale: {e}\n")
+            return 1
+        args.host = ts["host"]
     print("\n" + "=" * 64)
-    print(f"  auto-trader dashboard:  http://{shown}:{args.port}")
+    if ts:
+        print(f"  auto-trader dashboard:  {ts['url']}")
+        print("  (on your Tailscale network only: phone and computer need the Tailscale app")
+        print("   logged in to the same account)")
+    else:
+        shown = "localhost" if args.host in ("127.0.0.1", "localhost") else "<this computer's IP address>"
+        print(f"  auto-trader dashboard:  http://{shown}:{args.port}")
     print(f"  access token:           {token}")
     print("  (set AUTOTRADER_WEB_TOKEN in .env to choose your own)")
-    if args.host not in ("127.0.0.1", "localhost"):
+    if ts and ts["note"]:
+        print("  " + ts["note"])
+    elif not ts and args.host not in ("127.0.0.1", "localhost"):
         print("  Reachable from other devices on your network. Use a strong token,")
-        print("  and don't expose this port to the internet without HTTPS (see README).")
+        print("  and don't expose this port to the internet. To reach it from your phone")
+        print("  anywhere, use --tailscale instead (see README).")
     print("=" * 64 + "\n")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    try:
+        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    finally:
+        if ts and ts["mode"] == "https" and not args.keep_tailscale_serve:
+            from autotrader.web import tailscale
+            tailscale.stop_https(ts["cli"])
     return 0
 
 
@@ -273,11 +357,22 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("robinhood-login", help="log in to Robinhood once (saves a session)").set_defaults(fn=cmd_robinhood_login)
     sub.add_parser("webull-login", help="one-time Webull login (MFA)").set_defaults(fn=cmd_webull_login)
 
+    sm = sub.add_parser("smart-money", help="what insiders, big institutions and short sellers are doing")
+    sm.add_argument("symbols", nargs="*", help="stock symbols, e.g. AAPL NVDA")
+    sm.add_argument("--top", type=int, default=0, help="how many of the largest institutions to follow (default 200)")
+    sm.add_argument("--market", action="store_true", help="show what the largest institutions bought and sold most")
+    sm.add_argument("--refresh", action="store_true", help="download the latest quarterly 13F data from the SEC (~200 MB)")
+    sm.set_defaults(fn=cmd_smart_money)
+
     w = sub.add_parser("serve", help="start the web dashboard / API for the browser and Android app")
     w.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to allow your phone on the same network")
     w.add_argument("--port", type=int, default=8000)
     w.add_argument("--start-bot", action="store_true", help="start the trading loop immediately")
     w.add_argument("--allow-origin", action="append", default=[], help="extra CORS origin (repeatable)")
+    w.add_argument("--tailscale", action="store_true",
+                   help="publish the dashboard to your own devices over Tailscale (https://<computer>.<tailnet>.ts.net)")
+    w.add_argument("--keep-tailscale-serve", action="store_true",
+                   help="with --tailscale: leave the Tailscale HTTPS address configured after the server stops")
     w.set_defaults(fn=cmd_serve)
 
     args = p.parse_args(argv)

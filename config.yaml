@@ -64,6 +64,12 @@ backtest:
   commission: 0.0
   slippage_pct: 0.0005
 
+smart_money:          # the Smart money page / `smart-money` command
+  top_institutions: 200   # follow this many of the largest 13F filers (max 300)
+  insider_days: 90        # how far back to look at insider trades
+  cusips: {}              # fix a symbol the 13F match gets wrong, e.g. {GOOG: 02079K107}
+  # sec_user_agent: set SEC_USER_AGENT in .env instead (your name and email)
+
 kill_switch_file: KILL   # if this file exists, the bot places no orders
 state_dir: state
 log_dir: logs

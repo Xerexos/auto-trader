@@ -21,8 +21,8 @@
     <p class="muted">Connect to the computer that runs your trading bot.</p>
     <form id="login-form">
       <label id="server-row">Server address
-        <input id="server-url" type="url" inputmode="url" placeholder="http://192.168.1.20:8000" autocomplete="url">
-        <small class="muted">Shown when you start <code>python -m autotrader serve</code>.</small>
+        <input id="server-url" type="url" inputmode="url" placeholder="https://my-pc.tail1234.ts.net" autocomplete="url">
+        <small class="muted">Shown when you start <code>python -m autotrader serve --tailscale</code>. Keep the Tailscale app connected on this phone.</small>
       </label>
       <label>Access token
         <input id="token" type="password" autocomplete="current-password" required placeholder="Paste the access token">
@@ -180,6 +180,71 @@
     </section>
 
     <!-- BROKERS -->
+    <section data-view="smart" class="view hidden">
+      <div class="card">
+        <h2>Smart money</h2>
+        <p class="muted small">What company insiders, the largest institutions and short sellers are doing in a stock, from public SEC and FINRA filings. All of it is reported with a delay (insiders ~2 days, short interest ~2 weeks, institutions up to 4½ months), so treat it as background, not a trading signal on its own.</p>
+        <form id="sm-form" class="sm-search">
+          <input id="sm-symbol" placeholder="Symbol, e.g. AAPL" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Stock symbol">
+          <button class="btn primary" type="submit" id="sm-go">Look up</button>
+        </form>
+        <div class="chips" id="sm-chips"></div>
+        <p id="sm-error" class="error" role="alert"></p>
+        <div id="sm-ua" class="banner warn hidden small">The SEC asks every program that downloads its data to identify itself. Add <code>SEC_USER_AGENT="Your Name you@example.com"</code> to <code>.env</code> on the server and restart it. Until then, some SEC downloads may be refused.</div>
+      </div>
+
+      <div id="sm-result" class="hidden">
+        <div class="card">
+          <div class="card-head">
+            <h2 id="sm-title">—</h2>
+            <span id="sm-lean" class="badge"></span>
+          </div>
+          <ul class="signals" id="sm-signals"></ul>
+        </div>
+
+        <div class="sm-grid">
+          <div class="card">
+            <h2>Short sellers</h2>
+            <div id="sm-shorts"></div>
+          </div>
+          <div class="card">
+            <h2>Company insiders</h2>
+            <div id="sm-insiders"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 id="sm-inst-title">Largest institutions</h2>
+          <div id="sm-inst"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>What the largest institutions are doing</h2>
+          <label class="inline small">Follow the top
+            <select id="sm-top"><option>50</option><option>100</option><option selected>200</option><option>300</option></select>
+          </label>
+        </div>
+        <p class="muted small" id="sm-market-sub">Every investment manager with over $100 million in US stocks reports its holdings each quarter on Form 13F. This compares the latest two quarters for the largest managers by size.</p>
+        <div id="sm-data">
+          <p class="small" id="sm-data-status">Checking for institutional data…</p>
+          <div class="progress hidden" id="sm-progress"><div class="bar" id="sm-bar"></div></div>
+          <button class="btn" id="sm-refresh" type="button">Download latest data (~200 MB)</button>
+        </div>
+        <div id="sm-market" class="hidden">
+          <div class="seg" id="sm-seg" role="tablist">
+            <button type="button" data-k="buys" class="active">Buying</button>
+            <button type="button" data-k="sells">Selling</button>
+            <button type="button" data-k="new_positions">New positions</button>
+            <button type="button" data-k="put_bets">Put bets</button>
+          </div>
+          <p class="muted small" id="sm-seg-help"></p>
+          <div class="table-wrap"><table class="table" id="sm-market-table"><thead></thead><tbody></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
     <section data-view="brokers" class="view hidden">
       <div class="card">
         <h2>Brokers</h2>

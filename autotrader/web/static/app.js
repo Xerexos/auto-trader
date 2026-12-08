@@ -87,13 +87,15 @@
     $("login-error").textContent = "";
     let server = $("server-url").value.trim();
     if (!sameOrigin) {
-      if (!/^https?:\/\//i.test(server)) server = "http://" + server;
+      // Tailscale HTTPS addresses (*.ts.net) use https; plain IPs and hostnames default to http
+      if (!/^https?:\/\//i.test(server)) server = (/\.ts\.net(:\d+)?\/?$/i.test(server) ? "https://" : "http://") + server;
       store.server = server;
     }
     store.token = $("token").value.trim();
     try {
       const h = await fetch(base() + "/api/health").then((r) => r.json()).catch(() => null);
-      if (!h || h.app !== "auto-trader") throw new Error("No auto-trader server answered at that address.");
+      if (!h || h.app !== "auto-trader") throw new Error("No auto-trader server answered at that address. Check that the server is running" +
+        (/\.ts\.net|\/\/100\./i.test(server) ? " and that the Tailscale app on this phone is connected." : "."));
       await api("/api/status");
       $("token").value = "";
       startApp();
@@ -116,14 +118,17 @@
     settings: '<path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" fill="none" stroke="currentColor" stroke-width="1.6"/>',
     brokers: '<path d="M3 10h18M5 10v8m4.67-8v8m4.66-8v8M19 10v8M3 21h18M12 3l9 5H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
     logs: '<path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    smart: '<circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15 9.5 18 6.5l3 3M18 6.5v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
   };
-  const VIEWS = [["dashboard", "Dashboard"], ["trades", "Trades"], ["backtest", "Backtest"], ["brokers", "Brokers"], ["settings", "Settings"], ["logs", "Logs"]];
+  // [key, label, short label for the phone's bottom bar]
+  const VIEWS = [["dashboard", "Dashboard", "Home"], ["trades", "Trades"], ["backtest", "Backtest"], ["smart", "Smart money", "Smart $"],
+    ["brokers", "Brokers"], ["settings", "Settings"], ["logs", "Logs"]];
 
   function buildTabs() {
     for (const navId of ["tabs-top", "tabs-bottom"]) {
       const nav = $(navId);
-      nav.innerHTML = VIEWS.map(([k, label]) =>
-        `<button data-goto="${k}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>${label}</button>`).join("");
+      nav.innerHTML = VIEWS.map(([k, label, short]) =>
+        `<button data-goto="${k}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>${navId === "tabs-bottom" && short ? short : label}</button>`).join("");
     }
     document.addEventListener("click", (e) => {
       const b = e.target.closest("[data-goto]");
@@ -137,7 +142,7 @@
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("hidden", s.dataset.view !== view));
     document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.goto === view));
     window.scrollTo(0, 0);
-    ({ dashboard: loadDashboard, trades: loadTrades, settings: loadSettings, logs: loadLogs, brokers: loadBrokers, backtest: initBacktest }[view] || (() => {}))();
+    ({ dashboard: loadDashboard, trades: loadTrades, settings: loadSettings, logs: loadLogs, brokers: loadBrokers, backtest: initBacktest, smart: initSmart }[view] || (() => {}))();
   }
 
   // ---------------------------------------------------------------- dashboard
@@ -693,6 +698,230 @@
     const v = location.hash.slice(1);
     go(VIEWS.some(([k]) => k === v) ? v : "dashboard");
     startRefresh();
+  }
+
+
+  // ---------------------------------------------------------------- smart money
+  let smInit = false, smMarket = null, smSeg = "buys", smPoll = null;
+  const big = (v, sign = false) => {
+    if (v == null || isNaN(v)) return "—";
+    const a = Math.abs(v), sg = v < 0 ? "−" : sign && v > 0 ? "+" : "";
+    return sg + "$" + (a >= 1e12 ? (a / 1e12).toFixed(2) + "T" : a >= 1e9 ? (a / 1e9).toFixed(1) + "B" :
+      a >= 1e6 ? (a / 1e6).toFixed(1) + "M" : a >= 1e3 ? (a / 1e3).toFixed(0) + "K" : a.toFixed(0));
+  };
+  const count = (v, sign = false) => {
+    if (v == null || isNaN(v)) return "—";
+    const a = Math.abs(v), sg = v < 0 ? "−" : sign && v > 0 ? "+" : "";
+    return sg + (a >= 1e9 ? (a / 1e9).toFixed(2) + "B" : a >= 1e6 ? (a / 1e6).toFixed(1) + "M" : a >= 1e4 ? (a / 1e3).toFixed(0) + "K" : Math.round(a).toLocaleString());
+  };
+  const day = (d) => d ? new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—";
+  const quarter = (d) => { if (!d) return "—"; const x = new Date(d + "T12:00:00"); return "Q" + (Math.floor(x.getMonth() / 3) + 1) + " " + x.getFullYear(); };
+
+  async function initSmart() {
+    if (!smInit) {
+      smInit = true;
+      $("sm-form").addEventListener("submit", (e) => { e.preventDefault(); lookupSmart($("sm-symbol").value); });
+      $("sm-chips").addEventListener("click", (e) => { const b = e.target.closest(".chip"); if (b) lookupSmart(b.dataset.sym); });
+      $("sm-refresh").addEventListener("click", refreshInstitutions);
+      $("sm-top").addEventListener("change", () => { loadMarket(); const s = $("sm-symbol").value; if (s && !$("sm-result").classList.contains("hidden")) lookupSmart(s); });
+      $("sm-seg").addEventListener("click", (e) => {
+        const b = e.target.closest("button"); if (!b) return;
+        smSeg = b.dataset.k;
+        $("sm-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+        renderMarket();
+      });
+      try {
+        const st = await api("/api/settings");
+        const syms = (st.editable || {}).symbols || [];
+        $("sm-chips").innerHTML = syms.map((x) => `<button type="button" class="chip" data-sym="${esc(x)}">${esc(x)}</button>`).join("");
+      } catch { /* chips are optional */ }
+    }
+    await loadInstStatus();
+  }
+
+  async function loadInstStatus() {
+    let st;
+    try { st = await api("/api/smart/institutions"); } catch (e) { $("sm-data-status").textContent = e.message; return; }
+    $("sm-ua").classList.toggle("hidden", st.user_agent_set);
+    const top = String(st.top_institutions || 200);
+    if (![...$("sm-top").options].some((o) => o.value === top)) $("sm-top").add(new Option(top, top));
+    if (!$("sm-top").dataset.set) { $("sm-top").value = top; $("sm-top").dataset.set = "1"; }
+    const job = st.job || {};
+    const q = st.quarters || [];
+    const running = job.status === "running";
+    $("sm-progress").classList.toggle("hidden", !running);
+    $("sm-refresh").disabled = running;
+    $("sm-refresh").textContent = q.length ? "Check for newer data" : "Download latest data (~200 MB)";
+    if (running) {
+      $("sm-data-status").textContent = job.message || "Working…";
+      $("sm-bar").style.width = job.progress != null ? Math.round(job.progress * 100) + "%" : "100%";
+      $("sm-bar").classList.toggle("indeterminate", job.progress == null);
+      clearTimeout(smPoll);
+      smPoll = setTimeout(() => { if (current === "smart") loadInstStatus(); }, 1500);
+      return;
+    }
+    if (job.status === "error") $("sm-data-status").innerHTML = `<span class="error">Download failed: ${esc(job.error)}</span>`;
+    else if (q.length) {
+      const [a, b] = q;
+      $("sm-data-status").innerHTML = `Using ${esc(quarter(a.period))} (quarter ended ${esc(day(a.period))})` +
+        (b ? ` compared with ${esc(quarter(b.period))}` : "") + `. ${a.filers.toLocaleString()} managers reported.` +
+        (a.excluded_filers ? ` <span class="muted">${a.excluded_filers} filings with inconsistent numbers were left out.</span>` : "");
+    } else $("sm-data-status").textContent = "Institutional data hasn't been downloaded yet. It comes from the SEC as one file per quarter (about 100 MB each) and takes a minute or two to process.";
+    if (q.length && (job.status === "done" || !smMarket)) loadMarket();
+    if (job.status === "done" && !$("sm-result").classList.contains("hidden")) lookupSmart($("sm-symbol").value, true);
+    if (job.status === "done") job.status = "seen";
+  }
+
+  async function refreshInstitutions() {
+    try { await api("/api/smart/institutions/refresh", { method: "POST" }); smMarket = null; }
+    catch (e) { toast(e.message, true); }
+    loadInstStatus();
+  }
+
+  async function loadMarket() {
+    try { smMarket = await api("/api/smart/market?top=" + $("sm-top").value); }
+    catch (e) { toast(e.message, true); return; }
+    if (!smMarket.available) { $("sm-market").classList.add("hidden"); return; }
+    $("sm-market").classList.remove("hidden");
+    $("sm-market-sub").innerHTML = `The ${esc(smMarket.top_n)} largest managers by size (${esc(smMarket.compared)} filed both quarters), ` +
+      `${esc(quarter(smMarket.prev_period))} → ${esc(quarter(smMarket.period))}. The largest are mostly index funds and banks, ` +
+      `so their changes partly reflect money flowing in and out of index funds, not only conviction.`;
+    renderMarket();
+  }
+
+  const SEG_HELP = {
+    buys: "Ranked by the dollar value of shares added (share changes × latest price). Buyers/sellers count how many of these managers increased or reduced the position.",
+    sells: "Ranked by the dollar value of shares sold. A whole-market exit at once usually means a merger, spin-off or ticker change, which is marked.",
+    new_positions: "Stocks the most of these managers bought for the first time. IPOs and spin-offs show up here too.",
+    put_bets: "Put options give the right to sell, so they gain when a price falls; they're often used as a hedge, not only as a bet. Values are the size of the stock position the puts cover.",
+  };
+
+  function renderMarket() {
+    const m = smMarket; if (!m || !m.available) return;
+    $("sm-seg-help").textContent = SEG_HELP[smSeg];
+    const tbl = $("sm-market-table");
+    const name = (r) => `<b>${esc(r.ticker || "")}</b>${r.ticker ? " " : ""}<span class="${r.ticker ? "muted" : ""}">${esc(r.name)}</span>` +
+      (r.note ? `<span class="sub">${esc(r.note)}</span>` : "");
+    const look = (r) => r.ticker ? ` data-sym="${esc(r.ticker)}" class="clickable"` : "";
+    if (smSeg === "put_bets") {
+      tbl.querySelector("thead").innerHTML = `<tr><th>Stock</th><th class="num">Put positions</th><th class="num">Change</th><th class="num hide-sm">Managers</th></tr>`;
+      tbl.querySelector("tbody").innerHTML = m.put_bets.map((r) => `<tr${look(r)}><td class="wrap">${name(r)}</td>
+        <td class="num">${big(r.put_value)}</td><td class="num ${cls(r.change)}">${big(r.change, true)}</td><td class="num hide-sm">${r.holders}</td></tr>`).join("");
+    } else {
+      tbl.querySelector("thead").innerHTML = `<tr><th>Stock</th><th class="num">Net bought</th><th class="num">Buying / selling</th><th class="num hide-sm">New / exited</th></tr>`;
+      tbl.querySelector("tbody").innerHTML = m[smSeg].map((r) => `<tr${look(r)}><td class="wrap">${name(r)}</td>
+        <td class="num ${cls(r.flow)}">${big(r.flow, true)}</td><td class="num">${r.buyers} / ${r.sellers}</td>
+        <td class="num hide-sm">${r.new} / ${r.exits}</td></tr>`).join("");
+    }
+  }
+  $("sm-market-table").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-sym]"); if (tr) { lookupSmart(tr.dataset.sym); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  });
+
+  async function lookupSmart(sym, fresh = false) {
+    sym = (sym || "").trim().toUpperCase();
+    if (!sym) return;
+    $("sm-symbol").value = sym;
+    $("sm-chips").querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.sym === sym));
+    $("sm-error").textContent = "";
+    const btn = $("sm-go"); btn.disabled = true; btn.textContent = "Loading…";
+    try {
+      const r = await api(`/api/smart/symbol/${encodeURIComponent(sym)}?top=${$("sm-top").value}${fresh ? "&fresh=true" : ""}`);
+      renderSmart(r);
+    } catch (e) { $("sm-error").textContent = e.message; }
+    finally { btn.disabled = false; btn.textContent = "Look up"; }
+  }
+
+  function renderSmart(r) {
+    $("sm-result").classList.remove("hidden");
+    $("sm-title").textContent = r.symbol + (r.company ? " · " + r.company : "");
+    const lean = $("sm-lean");
+    lean.textContent = { bullish: "Leans bullish", bearish: "Leans bearish", mixed: "Mixed signals", neutral: "No strong signals" }[r.lean];
+    lean.className = "badge " + ({ bullish: "bull", bearish: "bear" }[r.lean] || "subtle");
+    $("sm-signals").innerHTML = r.signals.length
+      ? r.signals.map((x) => `<li><span class="tone ${x.tone}">${{ bull: "Bullish", bear: "Bearish", info: "Note" }[x.tone]}</span><span>${esc(x.text)}</span></li>`).join("")
+      : `<li class="muted">Nothing unusual from insiders, short sellers or the largest institutions.</li>`;
+    renderShorts(r.shorts);
+    renderInsiders(r.insiders);
+    renderInst(r.institutions);
+  }
+
+  function spark(rows) {
+    if (!rows.length) return "";
+    const max = Math.max(...rows.map((x) => x.short_shares)) || 1, n = rows.length, w = 100 / n;
+    return `<svg class="spark" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Short interest history">` +
+      rows.map((x, i) => `<rect class="${i === n - 1 ? "last" : ""}" x="${i * w + w * 0.12}" width="${w * 0.76}" y="${40 - 38 * x.short_shares / max}" height="${38 * x.short_shares / max}"><title>${esc(day(x.date))}: ${esc(count(x.short_shares))} shares short</title></rect>`).join("") + `</svg>`;
+  }
+
+  function renderShorts(sh) {
+    const el = $("sm-shorts");
+    if (!sh.available || !sh.latest) { el.innerHTML = `<p class="muted small">${esc(sh.reason || "FINRA has no short-interest data for this symbol.")}</p>`; return; }
+    const L = sh.latest;
+    el.innerHTML = `<dl class="kv">
+      <dt>Shares sold short <span class="muted small">(${esc(day(L.date))})</span></dt><dd>${count(L.short_shares)}</dd>
+      ${sh.pct_of_shares != null ? `<dt>Share of all shares</dt><dd>${sh.pct_of_shares.toFixed(2)}%</dd>` : ""}
+      <dt>Change, about 1 month</dt><dd class="${cls(-(sh.change_1m_pct || 0))}">${pct(sh.change_1m_pct)}</dd>
+      <dt>Days to cover</dt><dd>${L.days_to_cover ?? "—"}</dd>
+      ${sh.volume_ratio_5d != null ? `<dt>Short share of daily volume (5 days)</dt><dd>${sh.volume_ratio_5d}% <span class="muted small">vs ${sh.volume_ratio_prior}%</span></dd>` : ""}
+    </dl>
+    ${spark(sh.interest)}
+    <p class="muted small">Twice-monthly short interest, last 12 months. Days to cover = shares short ÷ average daily volume; high values mean shorts are crowded. Daily short volume is noisy because market makers sell short routinely.</p>`;
+  }
+
+  let smShowAll = false, smInsMore = false;
+  function renderInsiders(ins) {
+    const el = $("sm-insiders");
+    if (!ins.available) { el.innerHTML = `<p class="muted small">${esc(ins.reason)}</p>`; return; }
+    const s = ins.summary;
+    const rows = ins.transactions.filter((t) => smShowAll || t.code === "P" || t.code === "S");
+    const other = ins.transactions.length - ins.transactions.filter((t) => t.code === "P" || t.code === "S").length;
+    el.innerHTML = `<dl class="kv">
+      <dt>Open-market buys (${ins.days} days)</dt><dd class="${s.buys ? "up" : ""}">${s.buys} · ${big(s.buy_value)}</dd>
+      <dt>Open-market sales</dt><dd>${s.sells} · ${big(s.sell_value)}</dd>
+      ${s.planned_sell_pct != null ? `<dt>Sales under pre-set 10b5-1 plans</dt><dd>${s.planned_sell_pct.toFixed(0)}%</dd>` : ""}
+    </dl>
+    ${rows.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Date</th><th>Who</th><th>Trade</th><th class="num">Value</th></tr></thead><tbody>
+      ${rows.slice(0, smInsMore ? 60 : 8).map((t) => `<tr><td>${esc(day(t.date))}</td>
+        <td class="wrap">${esc(t.insider)}<span class="sub">${esc(t.role)}</span></td>
+        <td class="wrap"><span class="${t.code === "P" ? "up" : t.code === "S" ? "down" : "muted"}">${esc(t.type)}</span>${t.planned && t.code === "S" ? '<span class="tag" title="Scheduled in advance under a Rule 10b5-1 plan">plan</span>' : ""}
+          <span class="sub">${t.shares != null ? count(t.shares) + " sh" : ""}${t.price ? " @ $" + t.price.toFixed(2) : ""}</span></td>
+        <td class="num">${t.value ? big(t.value) : "—"}</td></tr>`).join("")}
+    </tbody></table></div>
+    ${rows.length > 8 ? `<button class="btn small ghost" id="sm-ins-more" type="button">${smInsMore ? "Show fewer" : `Show all ${rows.length}`}</button>` : ""}` : `<p class="muted small">No open-market buys or sales by insiders in the last ${ins.days} days.</p>`}
+    ${other ? `<button class="btn small ghost" id="sm-ins-all" type="button">${smShowAll ? "Show buys and sales only" : `Also show ${other} awards, option exercises, gifts and tax withholdings`}</button>` : ""}
+    <p class="muted small">Open-market buys with personal money are the most telling. Sales are common for taxes and diversification, especially when scheduled in advance (10b5-1 plans).</p>`;
+    const b = $("sm-ins-all"); if (b) b.onclick = () => { smShowAll = !smShowAll; renderInsiders(ins); };
+    const mo = $("sm-ins-more"); if (mo) mo.onclick = () => { smInsMore = !smInsMore; renderInsiders(ins); };
+  }
+
+  function renderInst(inst) {
+    const el = $("sm-inst");
+    $("sm-inst-title").textContent = inst.top_n ? `Largest ${inst.top_n} institutions` : "Largest institutions";
+    if (!inst.available) {
+      el.innerHTML = `<p class="muted small">${esc(inst.reason)}${inst.missing ? " Use <b>Download latest data</b> below." : ""}</p>`; return;
+    }
+    const t = inst.top, a = inst.all;
+    const chg = (n, p) => p == null ? "" : ` <span class="muted small">(${n - p >= 0 ? "+" : "−"}${Math.abs(n - p)})</span>`;
+    el.innerHTML = `<p class="muted small">${esc(inst.issuer)} ${esc(inst.share_class || "")} · ${esc(quarter(inst.prev_period))} → ${esc(quarter(inst.period))} (quarter ended ${esc(day(inst.period))})${inst.split_adjusted ? " · adjusted for a stock split" : ""}</p>
+    ${inst.match_note ? `<p class="banner warn small">${esc(inst.match_note)}</p>` : ""}
+    <div class="sm-grid">
+      <dl class="kv">
+        <dt>Hold it (of the top ${inst.top_n})</dt><dd>${t.holders}</dd>
+        ${t.net_pct != null ? `<dt>Combined holding change</dt><dd class="${cls(t.net_pct)}">${pct(t.net_pct)}</dd>
+        <dt>New / added</dt><dd>${t.new} / ${t.added}</dd>
+        <dt>Trimmed / sold out</dt><dd>${t.trimmed} / ${t.sold_out}</dd>` : ""}
+      </dl>
+      <dl class="kv">
+        ${t.put_holders != null ? `<dt>Hold puts (bet on a fall or hedge)</dt><dd>${t.put_holders}${chg(t.put_holders, t.prev_put_holders)}</dd>
+        <dt>Hold calls (bet on a rise)</dt><dd>${t.call_holders}${chg(t.call_holders, t.prev_call_holders)}</dd>` : ""}
+        <dt>All institutions holding it</dt><dd>${a.holders.toLocaleString()}${chg(a.holders, a.prev_holders)}</dd>
+      </dl>
+    </div>
+    ${(t.movers || []).length ? `<h3 class="sub-h">Biggest changes</h3><div class="table-wrap"><table class="table"><thead><tr><th>Manager</th><th>Move</th><th class="num">Shares</th><th class="num hide-sm">≈ Value</th></tr></thead><tbody>
+      ${t.movers.map((m) => `<tr><td class="wrap">${esc(m.name)}</td><td><span class="${m.change > 0 ? "up" : "down"}">${esc(m.status)}</span></td>
+        <td class="num ${cls(m.change)}">${count(m.change, true)}</td><td class="num hide-sm">${big(m.change_value, true)}</td></tr>`).join("")}
+    </tbody></table></div>` : ""}
+    <p class="muted small">From Form 13F filings, which show long positions only (not short sales) and are filed up to 45 days after the quarter ends.</p>`;
   }
 
   // ---------------------------------------------------------------- boot
