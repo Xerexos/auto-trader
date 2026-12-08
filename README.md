@@ -33,6 +33,7 @@ python -m autotrader run                      # keep running every 15 min during
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
 | `serve [--host 0.0.0.0] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. |
+| `robinhood-login` | Logs in to Robinhood once and saves the session. Do this before choosing Robinhood in the app. |
 | `schwab-login` | Logs in to Schwab. Schwab requires this again every 7 days. |
 | `webull-login` | Logs in to Webull once (verification code and security question). The session is saved for later runs. |
 
@@ -136,9 +137,10 @@ You can choose your own token by setting `AUTOTRADER_WEB_TOKEN` in `.env`. Other
 | **Trades** | Read the full trade journal: PAPER, DRY-RUN or LIVE, and why each trade happened. |
 | **Backtest** | Test the strategy on any symbols and dates, and see a chart against buy-and-hold. |
 | **Settings** | Change symbols, moving averages, risk limits and the schedule. |
+| **Brokers** | See which brokers are set up, test a connection (read-only) and switch brokers. Switching only works while the bot is stopped. A broker that would trade real money needs you to type its name to confirm. |
 | **Logs** | Watch the bot's activity as it happens. |
 
-For safety, the app **cannot** change the broker or turn on real-money trading. Those settings can only be changed on the server, in `config.yaml` and `.env`.
+For safety, the app **cannot** turn on real-money trading. That's only possible on the server, by setting `live_trading: true` in `config.yaml` **and** `AUTOTRADER_LIVE=yes` in `.env`. A broker you choose in the app is saved in `state/settings.json` and overrides `broker:` in `config.yaml`.
 
 The dashboard is also an installable web app (a PWA). In Chrome on Android, open the menu and choose **Add to Home screen**.
 

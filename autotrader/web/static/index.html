@@ -139,6 +139,21 @@
       </div>
     </section>
 
+    <!-- BROKERS -->
+    <section data-view="brokers" class="view hidden">
+      <div class="card">
+        <h2>Brokers</h2>
+        <p class="muted small">Choose which account the bot trades. Test a connection first: it only reads your balance and positions and never places orders. You can switch only while the bot is stopped.</p>
+        <div id="brokers-notice" class="banner hidden" role="alert"></div>
+      </div>
+      <div id="broker-list" class="broker-list"></div>
+      <div class="card">
+        <h2>Real-money trading</h2>
+        <dl class="kv" id="live-info"></dl>
+        <p class="muted small">For safety, real-money trading can only be turned on at the server: set <code>live_trading: true</code> in <code>config.yaml</code> <b>and</b> <code>AUTOTRADER_LIVE=yes</code> in <code>.env</code>. Otherwise brokers without paper trading run in dry-run mode.</p>
+      </div>
+    </section>
+
     <!-- SETTINGS -->
     <section data-view="settings" class="view hidden">
       <form id="settings-form">
@@ -172,7 +187,7 @@
         <div class="card">
           <h2>Broker</h2>
           <dl class="kv" id="s-readonly"></dl>
-          <p class="muted small">For safety, the broker and real-money trading can only be changed on the server, in <code>config.yaml</code> and <code>.env</code>.</p>
+          <p class="muted small">Change the broker on the <a href="#brokers" data-goto="brokers">Brokers</a> page. Real-money trading can only be turned on at the server, in <code>config.yaml</code> and <code>.env</code>.</p>
         </div>
         <div class="sticky-save">
           <button class="btn primary" type="submit">Save settings</button>

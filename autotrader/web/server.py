@@ -141,6 +141,11 @@ class Bot:
             self.thread.join(timeout=5)
 
 
+class SwitchBrokerRequest(BaseModel):
+    broker: str
+    confirm: str | None = None
+
+
 class BacktestRequest(BaseModel):
     symbols: list[str] | None = None
     start: str | None = None
@@ -321,6 +326,84 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
         status_cache["t"] = 0
         log.info("Settings updated from the app: %s", clean)
         return get_settings()
+
+    # ------------------------------------------------------------ brokers
+    def _broker_list() -> dict:
+        from autotrader.brokers.registry import BROKERS, readiness
+        cfg = bot.cfg()
+        items = []
+        for bid, info in BROKERS.items():
+            checks = readiness(bid, cfg)
+            items.append({"id": bid, **info, "current": bid == cfg["broker"],
+                          "mode": mode_of({**cfg, "broker": bid}),
+                          "ready": all(c["ok"] for c in checks), "checks": checks})
+        return {"current": cfg["broker"], "bot_running": bot.running, "brokers": items,
+                "live_switch": {"config_live_trading": bool(cfg["live_trading"]),
+                                "env_live": os.getenv("AUTOTRADER_LIVE", "").lower() == "yes"}}
+
+    def _first_problem(bid: str) -> str | None:
+        from autotrader.brokers.registry import readiness
+        for c in readiness(bid, bot.cfg()):
+            if not c["ok"]:
+                return f"{c['label']}: {c['hint']}"
+        return None
+
+    @app.get("/api/brokers", dependencies=A)
+    def brokers():
+        return _broker_list()
+
+    @app.post("/api/brokers/{bid}/test", dependencies=A)
+    def test_broker(bid: str):
+        """Read-only connection check: reads cash and positions, never places orders."""
+        from autotrader.brokers import build_broker
+        from autotrader.config import BROKER_NAMES
+        if bid not in BROKER_NAMES:
+            raise HTTPException(404, "Unknown broker")
+        problem = _first_problem(bid)
+        if problem:
+            raise HTTPException(400, problem)
+        try:
+            with bot.lock:
+                b = build_broker({**bot.cfg(), "broker": bid})
+                cash = b.get_cash()
+                positions = b.get_positions()
+        except Exception as e:
+            log.warning("Connection test for %s failed: %s", bid, e)
+            raise HTTPException(502, f"Couldn't connect: {e}")
+        log.info("Connection test for %s OK (%d positions).", bid, len(positions))
+        return {"ok": True, "broker": bid, "cash": round(cash, 2), "positions": len(positions),
+                "symbols": sorted(positions)[:20]}
+
+    @app.post("/api/broker", dependencies=A)
+    def switch_broker(req: SwitchBrokerRequest):
+        from autotrader.config import BROKER_NAMES
+        bid = req.broker
+        if bid not in BROKER_NAMES:
+            raise HTTPException(400, "Unknown broker")
+        cfg = bot.cfg()
+        if bid == cfg["broker"]:
+            return _broker_list()
+        if bot.running:
+            raise HTTPException(409, "Stop the bot before switching brokers.")
+        problem = _first_problem(bid)
+        if problem:
+            raise HTTPException(400, problem)
+        target_mode = mode_of({**cfg, "broker": bid})
+        if target_mode == "LIVE" and (req.confirm or "").strip().lower() != bid:
+            raise HTTPException(400, f"{bid} would trade REAL money. Type '{bid}' to confirm.")
+        state = Path(cfg["state_dir"])
+        path = state / "settings.json"
+        saved = json.loads(path.read_text()) if path.exists() else {}
+        saved["broker"] = bid
+        state.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(saved, indent=2))
+        # Daily-loss baseline and stop-loss re-entry blocks belong to the old account
+        for f in ("risk_day.json", "stopped.json"):
+            (state / f).unlink(missing_ok=True)
+        bot.reload()
+        status_cache["t"] = 0
+        log.warning("Broker switched from %s to %s from the app (mode: %s).", cfg["broker"], bid, target_mode)
+        return _broker_list()
 
     @app.post("/api/backtest", dependencies=A)
     def backtest(req: BacktestRequest):

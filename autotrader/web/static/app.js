@@ -114,9 +114,10 @@
     trades: '<path d="M7 7h11l-3-3m3 13H6l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     backtest: '<path d="M3 3v18h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m7 14 4-4 3 3 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     settings: '<path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" fill="none" stroke="currentColor" stroke-width="1.6"/>',
+    brokers: '<path d="M3 10h18M5 10v8m4.67-8v8m4.66-8v8M19 10v8M3 21h18M12 3l9 5H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
     logs: '<path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   };
-  const VIEWS = [["dashboard", "Dashboard"], ["trades", "Trades"], ["backtest", "Backtest"], ["settings", "Settings"], ["logs", "Logs"]];
+  const VIEWS = [["dashboard", "Dashboard"], ["trades", "Trades"], ["backtest", "Backtest"], ["brokers", "Brokers"], ["settings", "Settings"], ["logs", "Logs"]];
 
   function buildTabs() {
     for (const navId of ["tabs-top", "tabs-bottom"]) {
@@ -136,7 +137,7 @@
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("hidden", s.dataset.view !== view));
     document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.goto === view));
     window.scrollTo(0, 0);
-    ({ dashboard: loadDashboard, trades: loadTrades, settings: loadSettings, logs: loadLogs, backtest: initBacktest }[view] || (() => {}))();
+    ({ dashboard: loadDashboard, trades: loadTrades, settings: loadSettings, logs: loadLogs, brokers: loadBrokers, backtest: initBacktest }[view] || (() => {}))();
   }
 
   // ---------------------------------------------------------------- dashboard
@@ -269,6 +270,94 @@
     } catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); }
   }
   $("btn-logs-refresh").addEventListener("click", loadLogs);
+
+  // ---------------------------------------------------------------- brokers
+  const MODE_TEXT = {
+    PAPER: "Paper: simulated, no real money",
+    "DRY-RUN": "Dry-run: reads your account, sends no orders",
+    LIVE: "LIVE: real orders with real money",
+  };
+  const modeClass = (m) => ({ PAPER: "paper", "DRY-RUN": "dry", LIVE: "live" }[m] || "");
+
+  async function loadBrokers() {
+    let d;
+    try { d = await api("/api/brokers"); }
+    catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); return; }
+    const notice = $("brokers-notice");
+    if (d.bot_running) {
+      notice.className = "banner warn";
+      notice.textContent = "The bot is running. Stop it on the Dashboard before switching brokers.";
+    } else notice.className = "banner hidden";
+
+    $("broker-list").innerHTML = d.brokers.map((b) => `
+      <div class="card broker ${b.current ? "current" : ""}" data-broker="${esc(b.id)}">
+        <div class="broker-head">
+          <div>
+            <h3>${esc(b.name)}</h3>
+            <div class="broker-tags">
+              ${b.current ? '<span class="badge current-badge">In use</span>' : ""}
+              <span class="badge ${modeClass(b.mode)}" title="${esc(MODE_TEXT[b.mode] || "")}">${esc(b.mode === "LIVE" ? "LIVE · REAL MONEY" : b.mode)}</span>
+              <span class="badge subtle">${b.id === "paper" ? "Built-in" : b.official_api ? "Official API" : "Unofficial"}</span>
+            </div>
+          </div>
+        </div>
+        <p class="muted small">${esc(b.summary)}</p>
+        <ul class="checks">${b.checks.map((c) => `
+          <li class="${c.ok ? "ok" : "bad"}"><span class="mark" aria-hidden="true">${c.ok ? "✓" : "✕"}</span>
+            <span>${esc(c.label)}${c.ok ? "" : `<br><span class="small muted">${esc(c.hint).replace(/`([^`]+)`/g, "<code>$1</code>")}</span>`}</span></li>`).join("")}
+        </ul>
+        <div class="btn-group">
+          <button class="btn small" data-test="${esc(b.id)}" ${b.ready ? "" : "disabled"}>Test connection</button>
+          ${b.current ? "" : `<button class="btn small ${b.mode === "LIVE" ? "danger" : "primary"}" data-switch="${esc(b.id)}"
+              ${b.ready && !d.bot_running ? "" : "disabled"}>Use ${esc(b.name)}</button>`}
+        </div>
+        <p class="small test-result" role="status"></p>
+      </div>`).join("");
+
+    const ls = d.live_switch;
+    $("live-info").innerHTML =
+      `<dt>config.yaml live_trading</dt><dd class="${ls.config_live_trading ? "down" : ""}">${ls.config_live_trading ? "true" : "false"}</dd>` +
+      `<dt>.env AUTOTRADER_LIVE</dt><dd class="${ls.env_live ? "down" : ""}">${ls.env_live ? "yes" : "not set"}</dd>` +
+      `<dt>Real money possible</dt><dd class="${ls.config_live_trading && ls.env_live ? "down" : "up"}">${ls.config_live_trading && ls.env_live ? "Yes, with brokers marked LIVE" : "No"}</dd>`;
+  }
+
+  $("broker-list").addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-test]"), s = e.target.closest("[data-switch]");
+    if (t) {
+      const card = t.closest(".broker"), out = card.querySelector(".test-result");
+      t.disabled = true; out.className = "small test-result muted"; out.textContent = "Connecting… (read-only)";
+      try {
+        const r = await api(`/api/brokers/${encodeURIComponent(t.dataset.test)}/test`, { method: "POST" });
+        out.className = "small test-result up";
+        out.textContent = `Connected. Cash ${money(r.cash)} · ${r.positions} position${r.positions === 1 ? "" : "s"}` +
+          (r.symbols.length ? ` (${r.symbols.join(", ")})` : "");
+      } catch (err) {
+        if (err.message === "Unauthorized") return;
+        out.className = "small test-result down"; out.textContent = err.message;
+      } finally { t.disabled = false; }
+    }
+    if (s) {
+      const id = s.dataset.switch;
+      const card = s.closest(".broker");
+      const name = card.querySelector("h3").textContent;
+      const live = s.classList.contains("danger");
+      let confirmText = null;
+      if (live) {
+        confirmText = prompt(`${name} will trade REAL MONEY as soon as the bot runs.\n\nType "${id}" to confirm.`);
+        if (confirmText == null) return;
+      } else if (!confirm(`Switch the bot to ${name}?\n\nThe daily-loss counter resets for the new account.`)) return;
+      s.disabled = true;
+      try {
+        await api("/api/broker", { method: "POST", body: { broker: id, confirm: confirmText } });
+        toast(`Now using ${name}.`);
+        await loadBrokers();
+        loadDashboard(true);
+      } catch (err) {
+        if (err.message !== "Unauthorized") toast(err.message, true);
+        s.disabled = false;
+      }
+    }
+  });
 
   // ---------------------------------------------------------------- settings
   const RISK = ["max_position_pct", "max_total_exposure_pct", "stop_loss_pct", "max_daily_loss_pct", "max_trades_per_day", "min_cash_reserve"];

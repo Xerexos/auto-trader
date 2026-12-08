@@ -57,13 +57,19 @@ def load_config(path: str | os.PathLike = "config.yaml") -> dict:
     # settings changed from the web/Android app are stored separately so config.yaml keeps its comments
     overrides = Path(cfg["state_dir"]) / "settings.json"
     if overrides.exists():
-        cfg = _merge(cfg, filter_editable(json.loads(overrides.read_text())))
+        saved = json.loads(overrides.read_text())
+        cfg = _merge(cfg, filter_editable(saved))
+        if saved.get("broker") in BROKER_NAMES:
+            cfg["broker"] = saved["broker"]
     cfg["symbols"] = [s.upper() for s in cfg["symbols"]]
     return cfg
 
 
-# Settings the web/Android app may change. Broker choice and the live-trading
-# switch are deliberately NOT here: those can only be changed on the server.
+BROKER_NAMES = ("paper", "public", "schwab", "robinhood", "webull")
+
+# Settings the web/Android app may change on the Settings page. The broker is
+# switched through its own guarded endpoint (Brokers page), and the live-trading
+# switch (live_trading + AUTOTRADER_LIVE) can only be changed on the server.
 EDITABLE = {
     "symbols": None,
     "strategy": {"fast", "slow"},

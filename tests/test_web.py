@@ -104,3 +104,89 @@ def test_cors_for_android_app(client):
     r = client.options("/api/status", headers={"Origin": "https://evil.example",
                                                "Access-Control-Request-Method": "GET"})
     assert r.headers.get("access-control-allow-origin") is None
+
+
+# ---------------------------------------------------------------- brokers page
+def _ids(body):
+    return [b["id"] for b in body["brokers"]]
+
+
+def test_broker_list(client, monkeypatch):
+    monkeypatch.delenv("PUBLIC_API_SECRET", raising=False)
+    b = client.get("/api/brokers", headers=H).json()
+    assert _ids(b) == ["paper", "public", "schwab", "robinhood", "webull"]
+    by = {x["id"]: x for x in b["brokers"]}
+    assert b["current"] == "paper" and by["paper"]["current"] and by["paper"]["ready"]
+    assert by["paper"]["mode"] == "PAPER" and by["public"]["mode"] == "DRY-RUN"
+    pub = {c["label"]: c for c in by["public"]["checks"]}
+    assert not pub["Credentials in .env"]["ok"] and "PUBLIC_API_SECRET" in pub["Credentials in .env"]["hint"]
+    assert client.get("/api/brokers").status_code == 401
+
+
+def test_broker_list_never_leaks_secrets(client, monkeypatch):
+    monkeypatch.setenv("PUBLIC_API_SECRET", "super-secret-value-123")
+    assert "super-secret-value-123" not in client.get("/api/brokers", headers=H).text
+
+
+def test_switch_refuses_unready_and_unknown(client, monkeypatch):
+    monkeypatch.delenv("PUBLIC_API_SECRET", raising=False)
+    r = client.post("/api/broker", headers=H, json={"broker": "public"})
+    assert r.status_code == 400 and "PUBLIC_API_SECRET" in r.json()["detail"]
+    assert client.post("/api/broker", headers=H, json={"broker": "etrade"}).status_code == 400
+    assert client.get("/api/brokers", headers=H).json()["current"] == "paper"
+
+
+def _make_public_ready(monkeypatch):
+    pytest.importorskip("public_api_sdk")
+    monkeypatch.setenv("PUBLIC_API_SECRET", "x")
+
+
+def test_switch_requires_stopped_bot(client, monkeypatch):
+    _make_public_ready(monkeypatch)
+    client.post("/api/bot/start", headers=H)
+    r = client.post("/api/broker", headers=H, json={"broker": "public"})
+    assert r.status_code == 409
+    client.post("/api/bot/stop", headers=H)
+
+
+def test_switch_to_dry_run_broker_persists_and_resets_day(client, monkeypatch, tmp_path):
+    _make_public_ready(monkeypatch)
+    client.post("/api/bot/run-once", headers=H)            # creates risk_day.json for the paper account
+    state = tmp_path / "state"
+    assert (state / "risk_day.json").exists()
+    r = client.post("/api/broker", headers=H, json={"broker": "public"})
+    assert r.status_code == 200 and r.json()["current"] == "public"
+    assert not (state / "risk_day.json").exists()
+    s = client.get("/api/settings", headers=H).json()["readonly"]
+    assert s["broker"] == "public" and s["mode"] == "DRY-RUN"
+    # PUT /api/settings still cannot change the broker
+    client.put("/api/settings", headers=H, json={"broker": "paper", "symbols": ["AAA"]})
+    assert client.get("/api/brokers", headers=H).json()["current"] == "public"
+    # and back to paper
+    assert client.post("/api/broker", headers=H, json={"broker": "paper"}).json()["current"] == "paper"
+
+
+def test_switch_to_live_broker_needs_typed_confirmation(client, monkeypatch, tmp_path):
+    _make_public_ready(monkeypatch)
+    import yaml as _y
+    cpath = tmp_path / "config.yaml"
+    cfg = _y.safe_load(cpath.read_text()); cfg["live_trading"] = True
+    cpath.write_text(_y.safe_dump(cfg))
+    monkeypatch.setenv("AUTOTRADER_LIVE", "yes")
+    by = {x["id"]: x for x in client.get("/api/brokers", headers=H).json()["brokers"]}
+    assert by["public"]["mode"] == "LIVE" and by["webull"]["mode"] == "PAPER"
+    r = client.post("/api/broker", headers=H, json={"broker": "public"})
+    assert r.status_code == 400 and "REAL money" in r.json()["detail"]
+    r = client.post("/api/broker", headers=H, json={"broker": "public", "confirm": "yes"})
+    assert r.status_code == 400
+    r = client.post("/api/broker", headers=H, json={"broker": "public", "confirm": "Public"})
+    assert r.status_code == 200 and r.json()["current"] == "public"
+
+
+def test_connection_test_paper_and_unready(client, monkeypatch):
+    r = client.post("/api/brokers/paper/test", headers=H)
+    assert r.status_code == 200 and r.json()["cash"] == 100000
+    monkeypatch.delenv("SCHWAB_APP_KEY", raising=False)
+    r = client.post("/api/brokers/schwab/test", headers=H)
+    assert r.status_code == 400
+    assert client.post("/api/brokers/nope/test", headers=H).status_code == 404

@@ -140,6 +140,13 @@ def cmd_schwab_login(cfg: dict, args) -> int:
     return 0
 
 
+def cmd_robinhood_login(cfg: dict, args) -> int:
+    from autotrader.brokers.robinhood import RobinhoodBroker
+    RobinhoodBroker(cfg["state_dir"])  # prompts for a verification code if Robinhood asks
+    print("Logged in to Robinhood; session saved under", cfg["state_dir"])
+    return 0
+
+
 def cmd_webull_login(cfg: dict, args) -> int:
     from autotrader.brokers.webull import interactive_login
     interactive_login(cfg["state_dir"], paper=cfg["webull"].get("paper", True))
@@ -190,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("kill", help="turn on the kill switch (stop all orders)").set_defaults(fn=cmd_kill)
     sub.add_parser("resume", help="turn off the kill switch").set_defaults(fn=cmd_resume)
     sub.add_parser("schwab-login", help="log in to Schwab (needed every 7 days)").set_defaults(fn=cmd_schwab_login)
+    sub.add_parser("robinhood-login", help="log in to Robinhood once (saves a session)").set_defaults(fn=cmd_robinhood_login)
     sub.add_parser("webull-login", help="one-time Webull login (MFA)").set_defaults(fn=cmd_webull_login)
 
     w = sub.add_parser("serve", help="start the web dashboard / API for the browser and Android app")
