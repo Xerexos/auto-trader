@@ -162,7 +162,61 @@ def _banner(cfg: dict) -> None:
                  "and AUTOTRADER_LIVE=yes to trade for real.", b)
 
 
+def _ensure_broker_library(cfg: dict, assume_yes: bool = False) -> bool:
+    """If the configured broker's library is missing, offer to install it. Returns True if usable."""
+    from autotrader.brokers.registry import BROKERS, PACKAGES, install_libraries, library_installed
+
+    b = cfg["broker"]
+    if b not in PACKAGES or library_installed(b):
+        return True
+    name = BROKERS[b]["name"]
+    print(f"{name} needs {' '.join(PACKAGES[b])}, which isn't installed.")
+    if not assume_yes:
+        if not sys.stdin.isatty():
+            print(f"Install it with: python -m autotrader install-broker {b}")
+            return False
+        if input("Install it now? [y/N] ").strip().lower() not in ("y", "yes"):
+            return False
+    ok, _ = install_libraries([b], stream=True)
+    print(f"Installed {name}'s library." if ok else f"Couldn't install {name}'s library (see pip's output above).")
+    return ok
+
+
+def cmd_install_broker(cfg: dict, args) -> int:
+    from autotrader.brokers.registry import BROKERS, PACKAGES, install_libraries, library_installed
+
+    names = list(PACKAGES) if args.all else [n.lower() for n in args.brokers]
+    if not names:
+        print(f"{'Broker':<11} {'Library':<15} Packages")
+        for b, pkgs in PACKAGES.items():
+            mark = "installed" if library_installed(b) else "not installed"
+            cur = "  (in use)" if b == cfg["broker"] else ""
+            print(f"{b:<11} {mark:<15} {' '.join(pkgs)}{cur}")
+        print("\nInstall one with: python -m autotrader install-broker alpaca   (or --all)")
+        return 0
+    bad = [n for n in names if n not in PACKAGES]
+    if bad:
+        hint = " (the paper simulator is built in)" if bad == ["paper"] else ""
+        print(f"Unknown broker: {', '.join(bad)}{hint}. Choose from: {', '.join(PACKAGES)}.")
+        return 2
+    todo = names if args.upgrade else [n for n in names if not library_installed(n)]
+    for n in names:
+        if n not in todo:
+            print(f"{BROKERS[n]['name']}: already installed (use --upgrade to update it).")
+    if not todo:
+        return 0
+    print("Installing: " + ", ".join(p for n in todo for p in PACKAGES[n]))
+    ok, _ = install_libraries(todo, upgrade=args.upgrade, stream=True)
+    if ok:
+        print("Done. Next: put the broker's keys in .env, then choose it on the Brokers page or in config.yaml.")
+    else:
+        print("pip failed; see its output above.")
+    return 0 if ok else 1
+
+
 def cmd_run(cfg: dict, args) -> int:
+    if not _ensure_broker_library(cfg, assume_yes=args.install):
+        return 1
     _setup_logging(cfg)
     _banner(cfg)
     engine = _build_engine(cfg)
@@ -178,6 +232,9 @@ def cmd_run(cfg: dict, args) -> int:
 
 def cmd_status(cfg: dict, args) -> int:
     from autotrader.brokers import build_broker
+
+    if not _ensure_broker_library(cfg):
+        return 1
 
     broker = build_broker(cfg)
     cash = broker.get_cash()
@@ -365,7 +422,15 @@ def main(argv: list[str] | None = None) -> int:
 
     r = sub.add_parser("run", help="run the trading loop")
     r.add_argument("--once", action="store_true", help="run a single cycle and exit")
+    r.add_argument("--install", action="store_true",
+                   help="install the configured broker's library first if it's missing, without asking")
     r.set_defaults(fn=cmd_run)
+
+    ib = sub.add_parser("install-broker", help="install the Python library a broker needs (no args: show what's installed)")
+    ib.add_argument("brokers", nargs="*", metavar="BROKER", help="alpaca, public, schwab, robinhood or webull")
+    ib.add_argument("--all", action="store_true", help="install every broker's library")
+    ib.add_argument("--upgrade", action="store_true", help="update libraries that are already installed")
+    ib.set_defaults(fn=cmd_install_broker)
 
     sub.add_parser("status", help="show cash, positions and equity").set_defaults(fn=cmd_status)
     sub.add_parser("kill", help="turn on the kill switch (stop all orders)").set_defaults(fn=cmd_kill)

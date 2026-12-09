@@ -8,7 +8,8 @@ uvicorn>=0.29
 httpx>=0.27
 optuna>=3.0
 requests>=2.28
-# Optional broker plug-ins (install only the one you use):
+# Optional broker plug-ins. Easiest: python -m autotrader install-broker <name>
+# (or the Install button on the Brokers page). Or install by hand:
 # alpaca-py>=0.30        # Alpaca, official SDK (paper + live)
 # publicdotcom-py>=0.2   # Public.com, official SDK
 # schwab-py>=1.5,<2.0    # Charles Schwab, official Trader API

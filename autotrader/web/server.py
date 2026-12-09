@@ -345,15 +345,33 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
         return get_settings()
 
     # ------------------------------------------------------------ brokers
+    # One pip install at a time, run in the background so the phone app doesn't time out.
+    installs: dict[str, dict] = {}
+    install_lock = threading.Lock()
+
+    def _install_worker(bid: str) -> None:
+        from autotrader.brokers.registry import install_libraries
+        ok, out = install_libraries([bid])
+        tail = "\n".join(out.splitlines()[-15:])
+        with install_lock:
+            installs[bid] = {"state": "done" if ok else "failed", "output": tail, "finished": time.time()}
+        (log.info if ok else log.warning)("Installing the %s library from the app %s.", bid,
+                                          "succeeded" if ok else "failed")
+
     def _broker_list() -> dict:
-        from autotrader.brokers.registry import BROKERS, readiness
+        from autotrader.brokers.registry import BROKERS, PACKAGES, library_installed, readiness
         cfg = bot.cfg()
         items = []
         for bid, info in BROKERS.items():
             checks = readiness(bid, cfg)
+            with install_lock:
+                inst = dict(installs.get(bid) or {})
             items.append({"id": bid, **info, "current": bid == cfg["broker"],
                           "mode": mode_of({**cfg, "broker": bid}),
-                          "ready": all(c["ok"] for c in checks), "checks": checks})
+                          "ready": all(c["ok"] for c in checks), "checks": checks,
+                          "packages": PACKAGES.get(bid, []),
+                          "installable": bid in PACKAGES and not library_installed(bid),
+                          "install": inst or None})
         return {"current": cfg["broker"], "bot_running": bot.running, "brokers": items,
                 "live_switch": {"config_live_trading": bool(cfg["live_trading"]),
                                 "env_live": os.getenv("AUTOTRADER_LIVE", "").lower() == "yes"}}
@@ -367,6 +385,26 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
 
     @app.get("/api/brokers", dependencies=A)
     def brokers():
+        return _broker_list()
+
+    @app.post("/api/brokers/{bid}/install", dependencies=A)
+    def install_broker(bid: str):
+        """pip-installs the broker's library. Only the fixed package list in the registry is ever used."""
+        from autotrader.brokers.registry import PACKAGES, library_installed
+        if bid not in PACKAGES:
+            raise HTTPException(404 if bid != "paper" else 400,
+                                "The paper simulator is built in." if bid == "paper" else "Unknown broker")
+        if os.getenv("AUTOTRADER_ALLOW_INSTALL", "yes").lower() in ("no", "0", "false"):
+            raise HTTPException(403, f"Installing from the app is turned off. Run "
+                                     f"`python -m autotrader install-broker {bid}` on the server.")
+        if library_installed(bid):
+            return _broker_list()
+        with install_lock:
+            if any(v.get("state") == "running" for v in installs.values()):
+                raise HTTPException(409, "Another install is still running. Try again when it finishes.")
+            installs[bid] = {"state": "running", "output": "", "started": time.time()}
+        log.info("Installing the %s library from the app: %s", bid, " ".join(PACKAGES[bid]))
+        threading.Thread(target=_install_worker, args=(bid,), daemon=True, name=f"install-{bid}").start()
         return _broker_list()
 
     @app.post("/api/brokers/{bid}/test", dependencies=A)

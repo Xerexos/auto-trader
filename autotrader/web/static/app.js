@@ -311,7 +311,10 @@
           <li class="${c.ok ? "ok" : "bad"}"><span class="mark" aria-hidden="true">${c.ok ? "✓" : "✕"}</span>
             <span>${esc(c.label)}${c.ok ? "" : `<br><span class="small muted">${esc(c.hint).replace(/`([^`]+)`/g, "<code>$1</code>")}</span>`}</span></li>`).join("")}
         </ul>
+        ${b.install && b.install.state === "running" ? `<p class="small muted" role="status">Installing ${esc(b.packages.join(" "))}… this can take a minute.</p>` : ""}
+        ${b.install && b.install.state === "failed" ? `<p class="small down">Install failed:</p><pre class="install-log">${esc(b.install.output || "no output")}</pre>` : ""}
         <div class="btn-group">
+          ${b.installable && !(b.install && b.install.state === "running") ? `<button class="btn small primary" data-install="${esc(b.id)}" title="pip install ${esc(b.packages.join(" "))}">Install library</button>` : ""}
           <button class="btn small" data-test="${esc(b.id)}" ${b.ready ? "" : "disabled"}>Test connection</button>
           ${b.current ? "" : `<button class="btn small ${b.mode === "LIVE" ? "danger" : "primary"}" data-switch="${esc(b.id)}"
               ${b.ready && !d.bot_running ? "" : "disabled"}>Use ${esc(b.name)}</button>`}
@@ -324,10 +327,33 @@
       `<dt>config.yaml live_trading</dt><dd class="${ls.config_live_trading ? "down" : ""}">${ls.config_live_trading ? "true" : "false"}</dd>` +
       `<dt>.env AUTOTRADER_LIVE</dt><dd class="${ls.env_live ? "down" : ""}">${ls.env_live ? "yes" : "not set"}</dd>` +
       `<dt>Real money possible</dt><dd class="${ls.config_live_trading && ls.env_live ? "down" : "up"}">${ls.config_live_trading && ls.env_live ? "Yes, with brokers marked LIVE" : "No"}</dd>`;
+
+    // While an install runs, check back every 3 seconds until it finishes.
+    clearTimeout(installTimer);
+    const running = d.brokers.filter((b) => b.install && b.install.state === "running").map((b) => b.id);
+    running.forEach((id) => installWatch.add(id));
+    if (running.length) installTimer = setTimeout(() => { if (current === "brokers") loadBrokers(); }, 3000);
+    d.brokers.forEach((b) => {
+      if (installWatch.has(b.id) && !(b.install && b.install.state === "running")) {
+        installWatch.delete(b.id);
+        if (b.install && b.install.state === "done") toast(`${b.name}'s library is installed.`);
+        else if (b.install && b.install.state === "failed") toast(`Couldn't install ${b.name}'s library.`, true);
+      }
+    });
   }
+  let installTimer = null;
+  const installWatch = new Set();
 
   $("broker-list").addEventListener("click", async (e) => {
-    const t = e.target.closest("[data-test]"), s = e.target.closest("[data-switch]");
+    const t = e.target.closest("[data-test]"), s = e.target.closest("[data-switch]"), ins = e.target.closest("[data-install]");
+    if (ins) {
+      const name = ins.closest(".broker").querySelector("h3").textContent;
+      if (!confirm(`Install ${name}'s Python library on the computer running the bot?\n\n${ins.title}`)) return;
+      ins.disabled = true;
+      try { await api(`/api/brokers/${encodeURIComponent(ins.dataset.install)}/install`, { method: "POST" }); installWatch.add(ins.dataset.install); await loadBrokers(); }
+      catch (err) { if (err.message !== "Unauthorized") toast(err.message, true); ins.disabled = false; }
+      return;
+    }
     if (t) {
       const card = t.closest(".broker"), out = card.querySelector(".test-result");
       t.disabled = true; out.className = "small test-result muted"; out.textContent = "Connecting… (read-only)";

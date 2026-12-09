@@ -6,8 +6,11 @@ saved login exists.
 """
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 BROKERS: dict[str, dict] = {
@@ -44,12 +47,79 @@ BROKERS: dict[str, dict] = {
 }
 
 
+# What each broker needs from PyPI, and the module that shows it is installed.
+# This fixed list is the only thing the installer will ever pass to pip.
+PACKAGES: dict[str, list[str]] = {
+    "alpaca": ["alpaca-py>=0.30"],
+    "public": ["publicdotcom-py>=0.2"],
+    "schwab": ["schwab-py>=1.5,<2.0"],
+    "robinhood": ["robin_stocks>=3.0", "pyotp>=2.8"],
+    "webull": ["webull>=0.6"],
+}
+MODULES: dict[str, list[str]] = {
+    "alpaca": ["alpaca"],
+    "public": ["public_api_sdk"],
+    "schwab": ["schwab"],
+    "robinhood": ["robin_stocks", "pyotp"],
+    "webull": ["webull"],
+}
+
+
+def _has_module(name: str) -> bool:
+    if name in sys.modules:
+        return True
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def library_installed(broker: str) -> bool:
+    return all(_has_module(m) for m in MODULES.get(broker, []))
+
+
+def pip_command(brokers: list[str], upgrade: bool = False) -> list[str]:
+    unknown = [b for b in brokers if b not in PACKAGES]
+    if unknown:
+        raise ValueError(f"Nothing to install for: {', '.join(unknown)}. Choose from {', '.join(PACKAGES)}.")
+    pkgs = [p for b in brokers for p in PACKAGES[b]]
+    return [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+            *(["--upgrade"] if upgrade else []), *pkgs]
+
+
+def install_libraries(brokers: list[str], upgrade: bool = False, runner=subprocess.run,
+                      timeout: int = 900, stream: bool = False) -> tuple[bool, str]:
+    """Install the broker libraries with pip into the Python that runs the bot.
+
+    Returns (ok, output). With stream=True, pip prints straight to the terminal.
+    """
+    cmd = pip_command(brokers, upgrade)
+    try:
+        if stream:
+            r = runner(cmd, timeout=timeout)
+            out = ""
+        else:
+            r = runner(cmd, capture_output=True, text=True, timeout=timeout)
+            out = ((r.stdout or "") + (r.stderr or "")).strip()
+    except subprocess.TimeoutExpired:
+        return False, f"pip took longer than {timeout // 60} minutes and was stopped."
+    except OSError as e:
+        return False, f"Couldn't run pip: {e}"
+    importlib.invalidate_caches()
+    if r.returncode != 0 and "externally-managed-environment" in out:
+        out += ("\n\nThis Python is managed by your operating system, so pip won't install into it. "
+                "Create a virtual environment (python -m venv .venv), install requirements.txt into it, "
+                "and run the bot from there.")
+    return r.returncode == 0, out
+
+
 def _check(label: str, ok: bool, hint: str = "") -> dict:
     return {"label": label, "ok": bool(ok), "hint": "" if ok else hint}
 
 
-def _lib(module: str, pip: str) -> dict:
-    return _check("Library installed", importlib.util.find_spec(module) is not None, f"pip install {pip}")
+def _lib(broker: str) -> dict:
+    return _check("Library installed", library_installed(broker),
+                  f"Tap Install below, or run `python -m autotrader install-broker {broker}` on the server")
 
 
 def _env(*names: str) -> dict:
@@ -67,13 +137,13 @@ def readiness(broker: str, cfg: dict) -> list[dict]:
     if broker == "paper":
         return [_check("Ready", True)]
     if broker == "public":
-        return [_lib("public_api_sdk", "publicdotcom-py"), _env("PUBLIC_API_SECRET")]
+        return [_lib("public"), _env("PUBLIC_API_SECRET")]
     if broker == "alpaca":
         paper = cfg.get("alpaca", {}).get("paper", True)
-        return [_lib("alpaca", "alpaca-py"), _env("ALPACA_API_KEY", "ALPACA_SECRET_KEY"),
+        return [_lib("alpaca"), _env("ALPACA_API_KEY", "ALPACA_SECRET_KEY"),
                 _check(f"Account: {'paper (simulated money)' if paper else 'LIVE (real money)'}", True)]
     if broker == "schwab":
-        checks = [_lib("schwab", '"schwab-py>=1.5,<2.0"'), _env("SCHWAB_APP_KEY", "SCHWAB_APP_SECRET")]
+        checks = [_lib("schwab"), _env("SCHWAB_APP_KEY", "SCHWAB_APP_SECRET")]
         from autotrader.brokers.schwab import REFRESH_TOKEN_DAYS, login_age_days
         age = login_age_days(state)
         if age is None:
@@ -84,11 +154,11 @@ def readiness(broker: str, cfg: dict) -> list[dict]:
                                  "Login expired: run `python -m autotrader schwab-login` on the server"))
         return checks
     if broker == "robinhood":
-        return [_lib("robin_stocks", "robin_stocks pyotp"), _env("ROBINHOOD_USERNAME", "ROBINHOOD_PASSWORD"),
+        return [_lib("robinhood"), _env("ROBINHOOD_USERNAME", "ROBINHOOD_PASSWORD"),
                 _check("Logged in", robinhood_session_file(state).exists(),
                        "Run `python -m autotrader robinhood-login` on the server")]
     if broker == "webull":
-        return [_lib("webull", "webull"),
+        return [_lib("webull"),
                 _check("Logged in", (state / "webull_token.json").exists(),
                        "Run `python -m autotrader webull-login` on the server")]
     raise ValueError(f"Unknown broker {broker}")

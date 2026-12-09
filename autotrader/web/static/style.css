@@ -265,3 +265,4 @@ tr.clickable:hover td { background: var(--panel-2); }
 .sub-h { font-size: 14px; margin: 6px 0 4px; }
 .progress .bar.indeterminate { width: 40% !important; animation: indet 1.2s ease-in-out infinite; }
 @keyframes indet { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+.install-log { margin: 0; max-height: 160px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-word; background: var(--bg, #0001); padding: 6px 8px; border-radius: 6px; }

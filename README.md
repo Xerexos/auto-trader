@@ -24,6 +24,13 @@ python -m autotrader status                   # cash, positions, P&L
 python -m autotrader run                      # keep running every 15 min during market hours
 ```
 
+**Brokers:** each real broker needs its own Python library, and you only install the ones you use. You don't need to run pip by hand:
+- **From the command line:** `python -m autotrader install-broker alpaca` (or `schwab`, `public`, `robinhood`, `webull`, or `--all`). Run it with no names to see what's installed.
+- **From the dashboard or the Android app:** tap **Install library** on the broker's card on the Brokers page.
+- **Automatically:** `run` and `status` offer to install the library for the broker in `config.yaml` if it's missing. `run --install` installs it without asking.
+
+Libraries go into the same Python that runs the bot. Only the fixed package list in `autotrader/brokers/registry.py` is ever installed. To turn off installing from the app, set `AUTOTRADER_ALLOW_INSTALL=no` in `.env`.
+
 ## Commands
 
 | Command | What it does |
@@ -37,6 +44,7 @@ python -m autotrader run                      # keep running every 15 min during
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
 | `serve [--tailscale] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. `--tailscale` publishes it privately to your phone over Tailscale (see [Android app](#android-app)). |
 | `smart-money AAPL NVDA [--market] [--refresh] [--top 200]` | Shows what insiders, the largest institutions and short sellers are doing in each stock (see [Smart money](#smart-money)). `--refresh` downloads the latest institutional data; `--market` lists what the largest institutions bought and sold most. |
+| `install-broker [alpaca public schwab robinhood webull] [--all] [--upgrade]` | Installs the Python library a broker needs. With no names it lists which are installed. |
 | `robinhood-login` | Logs in to Robinhood once and saves the session. Do this before choosing Robinhood in the app. |
 | `schwab-login` | Logs in to Schwab. Schwab requires this again every 7 days. |
 | `webull-login` | Logs in to Webull once (verification code and security question). The session is saved for later runs. |
@@ -132,7 +140,7 @@ This is a built-in simulator. It fills orders at the latest price plus slippage 
 
 ### `public` (Public.com — official API)
 ```bash
-pip install publicdotcom-py
+python -m autotrader install-broker public
 # In the Public app/website go to Settings -> API and generate a secret key,
 # then put it in .env as PUBLIC_API_SECRET (optionally PUBLIC_ACCOUNT_ID)
 python -m autotrader status          # checks the connection; read-only
@@ -152,7 +160,7 @@ Schwab makes you register a developer app once. The approval can take a few days
 3. Once Schwab marks the app **Ready For Use**, copy its **App Key** and **Secret** into `.env` as `SCHWAB_APP_KEY` and `SCHWAB_APP_SECRET`.
 4. Install the library and log in:
    ```bash
-   pip install "schwab-py>=1.5,<2.0"
+   python -m autotrader install-broker schwab
    python -m autotrader schwab-login
    ```
    - The command prints a link. Open it, sign in to Schwab and approve access.
@@ -168,7 +176,7 @@ Schwab makes you register a developer app once. The approval can take a few days
 
 ### `alpaca` (Alpaca — official API, paper trading included)
 ```bash
-pip install alpaca-py
+python -m autotrader install-broker alpaca
 # In the Alpaca dashboard, create API keys (paper keys come from the Paper Trading view),
 # then put them in .env as ALPACA_API_KEY and ALPACA_SECRET_KEY
 ```
@@ -179,7 +187,7 @@ Vanguard doesn't offer an API for individual investors to trade. The only option
 
 ### `webull`
 ```bash
-pip install webull
+python -m autotrader install-broker webull
 # put WEBULL_USERNAME / WEBULL_PASSWORD in .env
 python -m autotrader webull-login     # enter the code Webull sends you
 ```
@@ -187,7 +195,7 @@ With `webull.paper: true` (the default), the bot trades **Webull's paper account
 
 ### `robinhood`
 ```bash
-pip install robin_stocks pyotp
+python -m autotrader install-broker robinhood
 # put ROBINHOOD_USERNAME / ROBINHOOD_PASSWORD (and optionally ROBINHOOD_MFA_SECRET) in .env
 ```
 **Robinhood has no paper-trading mode.** Until you turn on live trading, the bot runs in **DRY-RUN** mode with Robinhood. It reads your real account and logs what it *would* do, but sends no orders.

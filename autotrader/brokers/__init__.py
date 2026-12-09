@@ -8,6 +8,10 @@ from autotrader.brokers.base import Broker, OrderResult, Position
 def build_broker(cfg: dict) -> Broker:
     name = cfg["broker"]
     state_dir = Path(cfg["state_dir"])
+    from autotrader.brokers.registry import PACKAGES, library_installed
+    if name in PACKAGES and not library_installed(name):
+        raise RuntimeError(f"The {name} broker's library isn't installed. "
+                           f"Run `python -m autotrader install-broker {name}` or tap Install on the Brokers page.")
     if name == "paper":
         from autotrader.brokers.paper import PaperBroker
         from autotrader.data import get_latest_price

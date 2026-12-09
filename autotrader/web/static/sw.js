@@ -1,6 +1,6 @@
 // Service worker: caches the app shell so it opens instantly and can be installed.
 // API calls are never cached: account data is always fetched live.
-const CACHE = "autotrader-shell-v6";
+const CACHE = "autotrader-shell-v7";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
