@@ -252,6 +252,18 @@ def cmd_status(cfg: dict, args) -> int:
     return 0
 
 
+def cmd_reset_paper(cfg: dict, args) -> int:
+    from autotrader.brokers.paper import reset_paper_account
+    try:
+        cash = reset_paper_account(cfg, args.cash)
+    except ValueError as e:
+        print(e)
+        return 2
+    print(f"Paper account reset: ${cash:,.2f} cash, no positions. (Trade log kept in {cfg['log_dir']}.)")
+    print("If the dashboard server is running, restart it so it picks this up.")
+    return 0
+
+
 def cmd_kill(cfg: dict, args) -> int:
     Path(cfg["kill_switch_file"]).write_text("Trading halted. Delete this file or run `resume`.\n")
     print("Kill switch ON: the bot will place no orders until you run `python -m autotrader resume`.")
@@ -433,6 +445,9 @@ def main(argv: list[str] | None = None) -> int:
     ib.set_defaults(fn=cmd_install_broker)
 
     sub.add_parser("status", help="show cash, positions and equity").set_defaults(fn=cmd_status)
+    rp = sub.add_parser("reset-paper", help="start the paper account over with fresh cash")
+    rp.add_argument("--cash", type=float, help="starting cash (default: paper.starting_cash in config.yaml)")
+    rp.set_defaults(fn=cmd_reset_paper)
     sub.add_parser("kill", help="turn on the kill switch (stop all orders)").set_defaults(fn=cmd_kill)
     sub.add_parser("resume", help="turn off the kill switch").set_defaults(fn=cmd_resume)
     sub.add_parser("schwab-login", help="log in to Schwab (needed every 7 days)").set_defaults(fn=cmd_schwab_login)

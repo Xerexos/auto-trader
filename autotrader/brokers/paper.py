@@ -12,6 +12,28 @@ from typing import Callable
 from autotrader.brokers.base import Broker, OrderResult, Position
 
 
+MIN_CASH, MAX_CASH = 100, 1_000_000_000
+
+
+def reset_paper_account(cfg: dict, cash: float | None = None) -> float:
+    """Restart the paper account with `cash` (default: paper.starting_cash) and save that amount
+    as the new starting cash. Also clears the daily-loss baseline, stop-loss blocks and position
+    targets, which belonged to the old account. The trade log is kept. Returns the new cash."""
+    cash = float(cfg["paper"]["starting_cash"] if cash is None else cash)
+    if not MIN_CASH <= cash <= MAX_CASH:
+        raise ValueError(f"Starting cash must be between ${MIN_CASH:,} and ${MAX_CASH:,}.")
+    state = Path(cfg["state_dir"])
+    state.mkdir(parents=True, exist_ok=True)
+    path = state / "settings.json"
+    saved = json.loads(path.read_text()) if path.exists() else {}
+    saved.setdefault("paper", {})["starting_cash"] = cash
+    path.write_text(json.dumps(saved, indent=2))
+    PaperBroker(state / "paper_account.json", price_fn=lambda s: 0.0).reset(cash)
+    for f in ("risk_day.json", "stopped.json", "targets.json"):
+        (state / f).unlink(missing_ok=True)
+    return cash
+
+
 class PaperBroker(Broker):
     name = "paper"
 
@@ -27,6 +49,13 @@ class PaperBroker(Broker):
         else:
             self.state = {"cash": float(starting_cash), "positions": {}, "orders": []}
             self._save()
+
+    def reset(self, cash: float) -> None:
+        """Start the simulated account over: all positions and order history cleared."""
+        self.state = {"cash": float(cash), "positions": {}, "orders": [],
+                      "reset_at": datetime.now().isoformat(timespec="seconds")}
+        self._prices.clear()
+        self._save()
 
     def _save(self) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)

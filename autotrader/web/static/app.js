@@ -80,6 +80,19 @@
     $("login-error").textContent = msg;
   }
 
+  $("paper-reset").addEventListener("click", async (e) => {
+    const cash = Number($("s-paper-cash").value);
+    if (!(cash >= 100)) { toast("Enter a starting cash amount of at least $100.", true); return; }
+    if (!confirm(`Reset the paper account to ${money(cash)}?\n\nAll paper positions are cleared. This can't be undone.`)) return;
+    const btn = e.currentTarget; btn.disabled = true;
+    try {
+      await api("/api/paper/reset", { method: "POST", body: { starting_cash: cash } });
+      toast(`Paper account reset to ${money(cash)}.`);
+      loadDashboard(true);
+    } catch (err) { if (err.message !== "Unauthorized") toast(err.message, true); }
+    finally { btn.disabled = false; }
+  });
+
   $("show-token").addEventListener("change", (e) => { $("token").type = e.target.checked ? "text" : "password"; });
 
   $("login-form").addEventListener("submit", async (e) => {
@@ -417,6 +430,7 @@
       $("s-readonly").innerHTML = `<dt>Broker</dt><dd>${esc(brokerName)}</dd><dt>Mode</dt><dd>${esc(ro.mode)}</dd>` +
         (ro.broker === "webull" ? `<dt>Webull paper account</dt><dd>${ro.webull_paper ? "Yes" : "No"}</dd>` : "") +
         (ro.broker === "alpaca" ? `<dt>Alpaca paper account</dt><dd>${ro.alpaca_paper ? "Yes" : "No"}</dd>` : "");
+      $("s-paper-cash").value = ro.paper_starting_cash;
       $("conn-info").textContent = sameOrigin ? "Connected to this server." : "Connected to " + store.server;
     } catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); }
   }

@@ -78,6 +78,7 @@ EDITABLE = {
     "risk": {"max_position_pct", "max_total_exposure_pct", "stop_loss_pct",
              "max_daily_loss_pct", "max_trades_per_day", "min_cash_reserve"},
     "loop": {"interval_minutes", "market_hours_only", "close_window_minutes"},
+    "paper": {"starting_cash"},   # set only by "Reset paper account" (it restarts the account)
 }
 
 

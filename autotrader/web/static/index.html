@@ -295,6 +295,14 @@
         <div class="card">
           <h2>Broker</h2>
           <dl class="kv" id="s-readonly"></dl>
+          <div class="paper-reset">
+            <h3>Paper account</h3>
+            <p class="muted small">Start the simulated account over with this much cash. All paper positions are cleared; the trade log is kept.</p>
+            <div class="form-grid">
+              <label>Starting cash ($)<input id="s-paper-cash" type="number" min="100" step="100"></label>
+            </div>
+            <button type="button" class="btn small danger" id="paper-reset">Reset paper account</button>
+          </div>
           <p class="muted small">Change the broker on the <a href="#brokers" data-goto="brokers">Brokers</a> page. Real-money trading can only be turned on at the server, in <code>config.yaml</code> and <code>.env</code>.</p>
         </div>
         <div class="sticky-save">

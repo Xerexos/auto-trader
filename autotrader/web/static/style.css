@@ -268,3 +268,7 @@ tr.clickable:hover td { background: var(--panel-2); }
 .install-log { margin: 0; max-height: 160px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-word; background: var(--bg, #0001); padding: 6px 8px; border-radius: 6px; }
 .show-token { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .show-token input { width: auto; margin: 0; }
+.paper-reset { border-top: 1px solid var(--border, #ffffff1a); margin-top: 12px; padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.paper-reset h3 { margin: 0; font-size: 15px; }
+.paper-reset p { margin: 0; }
+.paper-reset .btn { align-self: flex-start; }

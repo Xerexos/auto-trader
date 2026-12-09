@@ -141,6 +141,10 @@ class Bot:
             self.thread.join(timeout=5)
 
 
+class PaperResetRequest(BaseModel):
+    starting_cash: float = Field(gt=0)
+
+
 class SwitchBrokerRequest(BaseModel):
     broker: str
     confirm: str | None = None
@@ -311,11 +315,13 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
                 "readonly": {"broker": cfg["broker"], "mode": mode_of(cfg),
                              "live_trading": cfg["live_trading"],
                              "webull_paper": cfg["webull"].get("paper", True),
-                             "alpaca_paper": cfg["alpaca"].get("paper", True)}}
+                             "alpaca_paper": cfg["alpaca"].get("paper", True),
+                             "paper_starting_cash": cfg["paper"]["starting_cash"]}}
 
     @app.put("/api/settings", dependencies=A)
     def put_settings(body: dict):
         clean = filter_editable(body)
+        clean.pop("paper", None)  # changed only through /api/paper/reset, which restarts the account
         if "symbols" in clean:
             syms = [str(s).strip().upper() for s in clean["symbols"] if str(s).strip()]
             if not syms or not all(s.replace(".", "").replace("-", "").isalnum() and len(s) <= 10 for s in syms):
@@ -428,6 +434,21 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
         log.info("Connection test for %s OK (%d positions).", bid, len(positions))
         return {"ok": True, "broker": bid, "cash": round(cash, 2), "positions": len(positions),
                 "symbols": sorted(positions)[:20]}
+
+    @app.post("/api/paper/reset", dependencies=A)
+    def reset_paper(req: PaperResetRequest):
+        from autotrader.brokers.paper import reset_paper_account
+        if bot.running:
+            raise HTTPException(409, "Stop the bot before resetting the paper account.")
+        with bot.lock:
+            try:
+                cash = reset_paper_account(bot.cfg(), req.starting_cash)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            bot.reload()
+        status_cache["t"] = 0
+        log.warning("Paper account reset from the app with $%s.", f"{cash:,.2f}")
+        return {"ok": True, "starting_cash": cash}
 
     @app.post("/api/broker", dependencies=A)
     def switch_broker(req: SwitchBrokerRequest):

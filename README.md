@@ -41,6 +41,7 @@ Libraries go into the same Python that runs the bot. Only the fixed package list
 | `optimize --strategy breakout [--trials 100] [--objective calmar\|sharpe\|return] [--train 0.7]` | Searches for better settings with machine learning, then checks them on data the search never saw (see below). |
 | `run [--once]` | Runs the trading loop. With `--once` it runs a single cycle, which is handy with cron or Task Scheduler. |
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
+| `reset-paper [--cash 1000]` | Starts the paper account over with fresh cash and no positions. Changing `paper.starting_cash` alone doesn't change an account that already exists. You can also do this under **Settings → Paper account**. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
 | `serve [--tailscale] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. `--tailscale` publishes it privately to your phone over Tailscale (see [Android app](#android-app)). |
 | `smart-money AAPL NVDA [--market] [--refresh] [--top 200]` | Shows what insiders, the largest institutions and short sellers are doing in each stock (see [Smart money](#smart-money)). `--refresh` downloads the latest institutional data; `--market` lists what the largest institutions bought and sold most. |
