@@ -139,8 +139,12 @@ def _build_engine(cfg: dict):
     risk = RiskManager(cfg["risk"], cfg["state_dir"], cfg["kill_switch_file"])
     strategy = build_strategy(cfg["strategy"])
     # load enough history for the strategy's warm-up (and the decay guard's look-back)
-    data_cfg = {**cfg["data"], "lookback_days": max(int(cfg["data"].get("lookback_days", 400)),
-                                                    history_days(strategy))}
+    need = history_days(strategy)
+    if (cfg.get("scanner") or {}).get("auto_rotate"):
+        from autotrader.scanner import scanner_cfg
+        sc = scanner_cfg(cfg)
+        need = max(need, int((sc["lookback_days"] + sc["skip_days"] + 30) * 1.5))
+    data_cfg = {**cfg["data"], "lookback_days": max(int(cfg["data"].get("lookback_days", 400)), need)}
     return Engine(cfg, broker, strategy, risk,
                   history_fn=lambda s: get_history(s, data_cfg), send_orders=send,
                   live=live_orders_enabled(cfg))
@@ -249,6 +253,60 @@ def cmd_status(cfg: dict, args) -> int:
         print(f"  {s:<6} {p.qty:>8g} sh  avg ${p.avg_cost:,.2f}  now ${px:,.2f}  value ${val:,.2f}  {pnl:+.1f}%")
     print(f"Equity: ${total:,.2f}")
     print(f"Kill switch: {'ON' if Path(cfg['kill_switch_file']).exists() else 'off'}")
+    return 0
+
+
+def cmd_scan(cfg: dict, args) -> int:
+    from datetime import date, timedelta
+
+    from autotrader import scanner
+    from autotrader.backtest import metrics
+    from autotrader.strategies import build_strategy, history_days
+
+    sc = scanner.scanner_cfg(cfg)
+    universe = args.list or sc["universe"]
+    lookback = args.lookback or sc["lookback_days"]
+    strategy = build_strategy(_strategy_cfg(cfg, args))
+    try:
+        syms = scanner.universe_symbols(cfg, universe)
+    except ValueError as e:
+        print(e)
+        return 2
+    if args.backtest:
+        top_n = args.hold or sc["top_n"]
+        first = date.fromisoformat(args.start)
+        start = (first - timedelta(days=int((max(strategy.warmup, lookback) + 30) * 1.5))).isoformat()
+        print(f"Downloading {len(syms)} symbols…")
+        hist, skipped = scanner.load_histories(syms, cfg["data"], start=start)
+        initial = float(cfg["paper"]["starting_cash"])
+        res = scanner.backtest_rotation(hist, strategy, top_n, lookback, initial=initial,
+                                        slippage=float(cfg["backtest"]["slippage_pct"]), start=args.start)
+        m = res["metrics"]
+        print(f"\nRotation: top {top_n} of '{universe}' by {lookback}-day momentum, filtered by {strategy.name}")
+        print(f"  {m['start']} → {m['end']}: {m['cagr_pct']:+.1f}%/yr, worst drop {m['max_drawdown_pct']:.1f}%, "
+              f"Calmar {m['calmar']}, {m['trades']} trades")
+        spy = hist.get("SPY")
+        if spy is not None:
+            c = spy["Close"][spy.index >= res["equity"].index[0]]
+            b = metrics(c / c.iloc[0] * initial)
+            print(f"  SPY buy & hold: {b['cagr_pct']:+.1f}%/yr, worst drop {b['max_drawdown_pct']:.1f}%, Calmar {b['calmar']}")
+        if universe != "etfs":
+            print("  ! This list was chosen in 2026 and includes today's winners, so this backtest is too optimistic.")
+        print("  Recent picks: " + " | ".join(f"{p['date'][:7]} {','.join(p['picks']) or '-'}" for p in res["picks"][-4:]))
+        return 0
+    start = (date.today() - timedelta(days=int(max(history_days(strategy), lookback + 60) * 1.5))).isoformat()
+    print(f"Scanning {len(syms)} symbols from '{universe}' with {strategy.name}…")
+    hist, skipped = scanner.load_histories(syms, cfg["data"], start=start)
+    rows = scanner.scan(hist, strategy, lookback)
+    print(f"\n{'#':>3} {'Symbol':<7} {'Strategy':<8} {'Momentum':>9} {'1 month':>8} {'Price':>10}")
+    for r in rows[: args.top]:
+        if "error" in r:
+            continue
+        sig = "hold" if r["signal"] >= 1 else f"{r['signal']:.0%}" if r["signal"] > 0 else "out"
+        print(f"{r['rank']:>3} {r['symbol']:<7} {sig:<8} {r['momentum_pct']:>+8.1f}% {r['return_1m_pct']:>+7.1f}% "
+              f"{r['price']:>10,.2f}")
+    if skipped:
+        print("No data: " + ", ".join(sorted(skipped)))
     return 0
 
 
@@ -445,6 +503,17 @@ def main(argv: list[str] | None = None) -> int:
     ib.set_defaults(fn=cmd_install_broker)
 
     sub.add_parser("status", help="show cash, positions and equity").set_defaults(fn=cmd_status)
+    sc = sub.add_parser("scan", help="rank a list of stocks/ETFs by momentum among those your strategy would hold")
+    sc.add_argument("--list", choices=["etfs", "large_caps", "custom"], help="which list (default: scanner.universe)")
+    sc.add_argument("--lookback", type=int, help="momentum period in trading days (63, 126, 252)")
+    sc.add_argument("--strategy", help="strategy used as the filter (default: the one in use)")
+    sc.add_argument("--param", action="append", help="override a strategy setting")
+    sc.add_argument("--top", type=int, default=20, help="rows to show")
+    sc.add_argument("--backtest", action="store_true", help="backtest monthly rotation into the top picks")
+    sc.add_argument("--hold", type=int, help="with --backtest: how many picks to hold (default: scanner.top_n)")
+    sc.add_argument("--start", default="2021-01-01", help="with --backtest: first day")
+    sc.set_defaults(fn=cmd_scan)
+
     rp = sub.add_parser("reset-paper", help="start the paper account over with fresh cash")
     rp.add_argument("--cash", type=float, help="starting cash (default: paper.starting_cash in config.yaml)")
     rp.set_defaults(fn=cmd_reset_paper)

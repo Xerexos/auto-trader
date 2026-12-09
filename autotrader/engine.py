@@ -44,6 +44,8 @@ class Engine:
         self.state_dir = Path(cfg["state_dir"])
         self.stopped_path = self.state_dir / "stopped.json"
         self.targets_path = self.state_dir / "targets.json"   # target each position was last sized for
+        self.rotation_path = self.state_dir / "rotation.json"  # scanner auto-rotation: picks + what it bought
+        self.picks_fn: Callable[[float], list[str]] | None = None  # override in tests
         self.now_fn = lambda: datetime.now(NY)
         self.journal = Path(cfg["log_dir"]) / "trades.csv"
         self.journal.parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +63,44 @@ class Engine:
 
     def _save_targets(self, t: dict[str, float]) -> None:
         self.targets_path.write_text(json.dumps(t))
+
+    # ------------------------------------------------------------ scanner auto-rotation
+    def _rotation(self) -> dict:
+        if self.rotation_path.exists():
+            return json.loads(self.rotation_path.read_text())
+        return {"month": None, "picks": [], "held": []}
+
+    def _save_rotation(self, r: dict) -> None:
+        self.rotation_path.write_text(json.dumps(r, indent=2))
+
+    def _compute_picks(self, equity: float, max_pos: float) -> list[str]:
+        from autotrader import scanner
+        sc = scanner.scanner_cfg(self.cfg)
+        start = (self.now_fn().date() - pd.Timedelta(days=int((max(self.strategy.warmup, sc["lookback_days"]
+                                                                   + sc["skip_days"]) + 30) * 1.5))).isoformat()
+        hist, skipped = scanner.load_histories(scanner.universe_symbols(self.cfg), self.cfg["data"], start=start)
+        if skipped:
+            log.info("Scanner: no data for %s", ", ".join(sorted(skipped)))
+        ranked = scanner.scan(hist, self.strategy, sc["lookback_days"], sc["skip_days"], equity, max_pos)
+        return scanner.pick(ranked, int(sc["top_n"]), affordable_only=True)
+
+    def _rotation_symbols(self, positions: dict, equity: float, max_pos: float) -> tuple[list[str], list[str], dict]:
+        """Returns (symbols to trade this cycle, rotation holdings to sell, rotation state)."""
+        rot = self._rotation()
+        month = self.now_fn().strftime("%Y-%m")
+        today = self.now_fn().date().isoformat()
+        # new picks once a month; if nothing qualified, look again the next day (not every cycle)
+        if rot.get("month") != month or (not rot.get("picks") and rot.get("checked") != today):
+            try:
+                picks = self.picks_fn(equity) if self.picks_fn else self._compute_picks(equity, max_pos)
+                log.info("Scanner: picks for %s: %s", month, ", ".join(picks) or "none (nothing qualifies)")
+                rot.update(month=month, picks=picks, checked=today)
+            except Exception as e:
+                log.error("Scanner: couldn't update picks (%s); keeping %s", e, rot.get("picks") or "none")
+        held = [s for s in rot.get("held", []) if s in positions]
+        rot["held"] = held
+        drop = [s for s in held if s not in rot["picks"]]
+        return list(rot["picks"]), drop, rot
 
     def _journal(self, row: dict) -> None:
         new = not self.journal.exists()
@@ -113,7 +153,23 @@ class Engine:
             log.info("This strategy trades at the close: entries and exits wait for the last %.0f minutes "
                      "before 4 pm ET (stop-losses still apply).", window)
         max_pos = float(self.cfg["risk"]["max_position_pct"])
-        for sym in self.cfg["symbols"]:
+        sc = self.cfg.get("scanner") or {}
+        rot = None
+        symbols = self.cfg["symbols"]
+        if sc.get("auto_rotate"):
+            top_n = max(int(sc.get("top_n", 3)), 1)
+            max_pos = min(max_pos, float(self.cfg["risk"]["max_total_exposure_pct"]) / top_n)
+            symbols, drop, rot = self._rotation_symbols(positions, equity, max_pos)
+            for sym in drop:  # no longer a pick this month: sell what the rotation bought
+                pos = positions[sym]
+                if acting and self.risk.check_sell().allowed:
+                    price = self.broker.get_price(sym)
+                    self._execute(sym, "SELL", int(pos.qty), price, "rotated_out")
+                    rot["held"].remove(sym)
+                    targets[sym] = 0.0
+                    values.pop(sym, None)
+                    cash += pos.qty * price
+        for sym in symbols:
             try:
                 bars = self.history_fn(sym)
                 if len(bars) <= self.strategy.warmup:
@@ -157,6 +213,8 @@ class Engine:
                     qty = min(d.qty, int(delta // price)) if d.allowed else 0
                     if qty > 0:
                         self._execute(sym, "BUY", qty, price, "signal_entry" if not pos else "signal_add")
+                        if rot is not None and sym not in rot["held"]:
+                            rot["held"].append(sym)
                         cash -= qty * price
                         values[sym] = cur_val + qty * price
                         targets[sym] = want
@@ -175,6 +233,8 @@ class Engine:
                          pos.qty if pos else 0, price)
         self._save_stopped(stopped)
         self._save_targets(targets)
+        if rot is not None:
+            self._save_rotation(rot)
 
     def run_forever(self) -> None:
         interval = float(self.cfg["loop"]["interval_minutes"]) * 60

@@ -141,6 +141,26 @@ class Bot:
             self.thread.join(timeout=5)
 
 
+class ScanRequest(BaseModel):
+    universe: str = "etfs"
+    lookback_days: int = Field(252, ge=21, le=504)
+    fresh: bool = False
+
+
+class RotationBacktestRequest(BaseModel):
+    universe: str = "etfs"
+    top_n: int = Field(5, ge=1, le=20)
+    lookback_days: int = Field(252, ge=21, le=504)
+    start: str = "2021-01-01"
+
+
+class ScannerSettings(BaseModel):
+    auto_rotate: bool | None = None
+    universe: str | None = None
+    top_n: int | None = Field(None, ge=1, le=20)
+    lookback_days: int | None = Field(None, ge=21, le=504)
+
+
 class PaperResetRequest(BaseModel):
     starting_cash: float = Field(gt=0)
 
@@ -435,6 +455,115 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
         return {"ok": True, "broker": bid, "cash": round(cash, 2), "positions": len(positions),
                 "symbols": sorted(positions)[:20]}
 
+    # ------------------------------------------------------------ scanner
+    scan_cache: dict = {}
+
+    def _scan_histories(universe: str, start: str):
+        from autotrader import scanner
+        cfg = bot.cfg()
+        try:
+            syms = scanner.universe_symbols(cfg, universe)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        key = (universe, tuple(syms), start, datetime.now().strftime("%Y-%m-%d %H"))
+        if key not in scan_cache:
+            scan_cache.clear()
+            scan_cache[key] = scanner.load_histories(syms, cfg["data"], start=start)
+        return scan_cache[key]
+
+    @app.get("/api/scanner", dependencies=A)
+    def scanner_info():
+        from autotrader import scanner
+        cfg = bot.cfg()
+        rot_path = Path(cfg["state_dir"]) / "rotation.json"
+        rot = json.loads(rot_path.read_text()) if rot_path.exists() else None
+        return {"settings": scanner.scanner_cfg(cfg), "rotation": rot, "strategy": cfg["strategy"]["name"],
+                "universes": [{"id": k, "label": v["label"]} for k, v in scanner.UNIVERSES.items()]}
+
+    @app.post("/api/scanner/scan", dependencies=A)
+    def run_scan(req: ScanRequest):
+        from autotrader import scanner
+        from autotrader.strategies import build_strategy, history_days
+        cfg = bot.cfg()
+        strategy = build_strategy(cfg["strategy"])
+        days = int((max(history_days(strategy), req.lookback_days + 60)) * 1.5)
+        start = (datetime.now() - pd_timedelta(days)).date().isoformat()
+        if req.fresh:
+            scan_cache.clear()
+        hist, skipped = _scan_histories(req.universe, start)
+        try:
+            equity = status().get("equity")  # account value, to flag stocks too pricey for one share
+        except Exception:
+            equity = None
+        equity = equity or float(cfg["paper"]["starting_cash"])
+        rows = scanner.scan(hist, strategy, req.lookback_days, 0, equity, float(cfg["risk"]["max_position_pct"]))
+        held = set(cfg["symbols"])
+        for r in rows:
+            r["in_list"] = r["symbol"] in held
+        return {"rows": rows, "skipped": skipped, "strategy": cfg["strategy"]["name"],
+                "lookback_days": req.lookback_days, "equity_used": round(equity, 2)}
+
+    @app.post("/api/scanner/backtest", dependencies=A)
+    def rotation_backtest(req: RotationBacktestRequest):
+        from autotrader import scanner
+        from autotrader.backtest import metrics
+        from autotrader.strategies import build_strategy
+        cfg = bot.cfg()
+        strategy = build_strategy(cfg["strategy"])
+        try:
+            first = datetime.fromisoformat(req.start)
+        except ValueError:
+            raise HTTPException(400, "start must be a date like 2021-01-01")
+        warm = int((max(strategy.warmup, req.lookback_days) + 30) * 1.5)
+        start = (first - pd_timedelta(warm)).date().isoformat()
+        hist, skipped = _scan_histories(req.universe, start)
+        if not hist:
+            raise HTTPException(502, "Couldn't download prices for that list.")
+        initial = float(cfg["paper"]["starting_cash"])
+        res = scanner.backtest_rotation(hist, strategy, req.top_n, req.lookback_days, initial=initial,
+                                        slippage=float(cfg["backtest"]["slippage_pct"]), start=req.start)
+        bench = None
+        if "SPY" in hist:
+            spy = hist["SPY"]["Close"]
+        else:
+            try:
+                from autotrader.data import get_history
+                spy = get_history("SPY", cfg["data"], start=start)["Close"]
+            except Exception:
+                spy = None
+        if spy is not None:
+            spy = spy[spy.index >= res["equity"].index[0]]
+            bench = metrics(spy / spy.iloc[0] * initial)
+        eq = res["equity"]
+        step = max(1, len(eq) // 300)
+        curve = [{"d": d.date().isoformat(), "v": round(float(v), 2)} for d, v in eq.iloc[::step].items()]
+        return {"metrics": res["metrics"], "spy": bench, "picks": res["picks"][-12:], "curve": curve,
+                "skipped": skipped, "strategy": cfg["strategy"]["name"],
+                "survivorship_warning": req.universe != "etfs"}
+
+    @app.put("/api/scanner/settings", dependencies=A)
+    def save_scanner(req: ScannerSettings):
+        from autotrader import scanner
+        upd = {k: v for k, v in req.model_dump().items() if v is not None}
+        if "universe" in upd and upd["universe"] not in scanner.UNIVERSES:
+            raise HTTPException(400, "Unknown list")
+        cfg = bot.cfg()
+        if upd.get("auto_rotate"):
+            try:
+                scanner.universe_symbols({**cfg, "scanner": {**scanner.scanner_cfg(cfg), **upd}})
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+        path = Path(cfg["state_dir"]) / "settings.json"
+        saved = json.loads(path.read_text()) if path.exists() else {}
+        saved.setdefault("scanner", {}).update(upd)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(saved, indent=2))
+        if "auto_rotate" in upd or "universe" in upd or "top_n" in upd or "lookback_days" in upd:
+            (Path(cfg["state_dir"]) / "rotation.json").exists() and _reset_rotation_picks(Path(cfg["state_dir"]))
+        bot.reload()
+        log.warning("Scanner settings changed from the app: %s", upd)
+        return scanner_info()
+
     @app.post("/api/paper/reset", dependencies=A)
     def reset_paper(req: PaperResetRequest):
         from autotrader.brokers.paper import reset_paper_account
@@ -694,6 +823,19 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
 
     app.mount("/", StaticFiles(directory=STATIC), name="static")
     return app
+
+
+def pd_timedelta(days: int):
+    from datetime import timedelta
+    return timedelta(days=int(days))
+
+
+def _reset_rotation_picks(state: Path) -> None:
+    """New scanner settings: pick again on the next cycle, but remember what rotation holds."""
+    p = state / "rotation.json"
+    r = json.loads(p.read_text())
+    r["month"] = None
+    p.write_text(json.dumps(r, indent=2))
 
 
 def _buy_hold_curve(histories, cfg, weight):

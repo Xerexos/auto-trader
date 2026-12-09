@@ -33,6 +33,8 @@ DEFAULTS: dict[str, Any] = {
     "alpaca": {"paper": True},
     "loop": {"interval_minutes": 15, "market_hours_only": True, "close_window_minutes": 20},
     "backtest": {"start": "2018-01-01", "end": None, "commission": 0.0, "slippage_pct": 0.0005},
+    "scanner": {"universe": "etfs", "custom": [], "top_n": 5, "lookback_days": 252, "skip_days": 0,
+                "auto_rotate": False},
     "smart_money": {"sec_user_agent": None, "top_institutions": 200, "insider_days": 90, "cusips": {}},
     "kill_switch_file": "KILL",
     "state_dir": "state",
@@ -78,7 +80,8 @@ EDITABLE = {
     "risk": {"max_position_pct", "max_total_exposure_pct", "stop_loss_pct",
              "max_daily_loss_pct", "max_trades_per_day", "min_cash_reserve"},
     "loop": {"interval_minutes", "market_hours_only", "close_window_minutes"},
-    "paper": {"starting_cash"},   # set only by "Reset paper account" (it restarts the account)
+    "paper": {"starting_cash"},
+    "scanner": {"universe", "custom", "top_n", "lookback_days", "skip_days", "auto_rotate"},   # set only by "Reset paper account" (it restarts the account)
 }
 
 

@@ -127,6 +127,7 @@
 
   // ---------------------------------------------------------------- nav
   const ICONS = {
+    scanner: '<circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m15.5 15.5 5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
     dashboard: '<path d="M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z" fill="currentColor"/>',
     trades: '<path d="M7 7h11l-3-3m3 13H6l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     backtest: '<path d="M3 3v18h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m7 14 4-4 3 3 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
@@ -136,7 +137,7 @@
     smart: '<circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15 9.5 18 6.5l3 3M18 6.5v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
   };
   // [key, label, short label for the phone's bottom bar]
-  const VIEWS = [["dashboard", "Dashboard", "Home"], ["trades", "Trades"], ["backtest", "Backtest"], ["smart", "Smart money", "Smart $"],
+  const VIEWS = [["dashboard", "Dashboard", "Home"], ["trades", "Trades"], ["backtest", "Backtest"], ["scanner", "Scanner", "Scan"], ["smart", "Smart money", "Smart"],
     ["brokers", "Brokers"], ["settings", "Settings"], ["logs", "Logs"]];
 
   function buildTabs() {
@@ -157,7 +158,7 @@
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("hidden", s.dataset.view !== view));
     document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.goto === view));
     window.scrollTo(0, 0);
-    ({ dashboard: loadDashboard, trades: loadTrades, settings: loadSettings, logs: loadLogs, brokers: loadBrokers, backtest: initBacktest, smart: initSmart }[view] || (() => {}))();
+    ({ dashboard: loadDashboard, trades: loadTrades, settings: loadSettings, logs: loadLogs, brokers: loadBrokers, backtest: initBacktest, smart: initSmart, scanner: initScanner }[view] || (() => {}))();
   }
 
   // ---------------------------------------------------------------- dashboard
@@ -767,6 +768,98 @@
   };
   const day = (d) => d ? new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—";
   const quarter = (d) => { if (!d) return "—"; const x = new Date(d + "T12:00:00"); return "Q" + (Math.floor(x.getMonth() / 3) + 1) + " " + x.getFullYear(); };
+
+  // ---------------------------------------------------------------- scanner
+  let scInit = false;
+  const pctS = (v) => v == null ? "—" : (v > 0 ? "+" : "") + v.toFixed(1) + "%";
+
+  async function initScanner() {
+    let info;
+    try { info = await api("/api/scanner"); }
+    catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); return; }
+    const st = info.settings;
+    $("sc-strategy").textContent = info.strategy.replace(/_/g, " ");
+    if (!scInit) {
+      scInit = true;
+      for (const id of ["sc-universe", "sc-rot-universe"]) $(id).innerHTML = info.universes.map((u) => `<option value="${esc(u.id)}">${esc(u.label)}</option>`).join("");
+      $("sc-universe").value = st.universe;
+      $("sc-run").addEventListener("click", () => runScan());
+      $("sc-save").addEventListener("click", saveRotation);
+      $("sc-bt").addEventListener("click", backtestRotation);
+      $("sc-table").addEventListener("click", addFromScan);
+    }
+    $("sc-auto").checked = !!st.auto_rotate;
+    $("sc-rot-universe").value = st.universe;
+    $("sc-topn").value = st.top_n;
+    $("sc-rot-lookback").value = String(st.lookback_days);
+    const r = info.rotation;
+    $("sc-rot-state").textContent = !st.auto_rotate ? "Rotation is off." :
+      r && r.month ? `This month's picks (${r.month}): ${(r.picks || []).join(", ") || "none qualify"}. Bought by rotation and still held: ${(r.held || []).join(", ") || "nothing yet"}.`
+        : "Rotation is on. The bot will pick on its next check.";
+  }
+
+  async function runScan(fresh = false) {
+    const btn = $("sc-run"); btn.disabled = true; btn.textContent = "Scanning… (up to 30 s)";
+    $("sc-error").textContent = "";
+    try {
+      const r = await api("/api/scanner/scan", { method: "POST", body: { universe: $("sc-universe").value, lookback_days: +$("sc-lookback").value, fresh } });
+      const rows = r.rows.filter((x) => !x.error);
+      const holds = rows.filter((x) => x.signal > 0).length;
+      $("sc-note").textContent = `${holds} of ${rows.length} pass your strategy right now (as of ${rows[0] ? rows[0].as_of : "—"}).` +
+        (Object.keys(r.skipped).length ? ` No data for: ${Object.keys(r.skipped).join(", ")}.` : "") +
+        ` "Too pricey" means one share costs more than your max-per-stock limit of a ${money(r.equity_used)} account.`;
+      $("sc-table").querySelector("tbody").innerHTML = rows.map((x) => `<tr class="${x.signal > 0 ? "" : "dim"}">
+        <td>${x.signal > 0 ? x.rank : ""}</td>
+        <td><b>${esc(x.symbol)}</b></td>
+        <td>${x.signal >= 1 ? '<span class="badge bull">Hold</span>' : x.signal > 0 ? `<span class="badge subtle">${Math.round(x.signal * 100)}%</span>` : '<span class="badge subtle">Out</span>'}</td>
+        <td class="num ${cls(x.momentum_pct)}">${pctS(x.momentum_pct)}</td>
+        <td class="num hide-sm ${cls(x.return_1m_pct)}">${pctS(x.return_1m_pct)}</td>
+        <td class="num hide-sm">${x.volatility_pct.toFixed(0)}%</td>
+        <td class="num">${money(x.price)}${x.affordable === false ? '<br><span class="small down">Too pricey</span>' : ""}</td>
+        <td>${x.in_list ? '<span class="small muted">In list</span>' : `<button class="btn small" data-add="${esc(x.symbol)}">Add</button>`}</td></tr>`).join("");
+      $("sc-table-wrap").classList.remove("hidden");
+    } catch (e) { if (e.message !== "Unauthorized") $("sc-error").textContent = e.message; }
+    finally { btn.disabled = false; btn.textContent = "Scan"; }
+  }
+
+  async function addFromScan(e) {
+    const b = e.target.closest("[data-add]"); if (!b) return;
+    const sym = b.dataset.add;
+    b.disabled = true;
+    try {
+      const s = await api("/api/settings");
+      const syms = [...new Set([...(s.editable.symbols || []), sym])];
+      await api("/api/settings", { method: "PUT", body: { symbols: syms } });
+      b.outerHTML = '<span class="small muted">In list</span>';
+      toast(`${sym} added to your Symbols list.`);
+    } catch (err) { if (err.message !== "Unauthorized") toast(err.message, true); b.disabled = false; }
+  }
+
+  async function saveRotation() {
+    const on = $("sc-auto").checked;
+    if (on && !confirm(`Turn on automatic rotation?\n\nThe bot will stop trading your Symbols list and instead hold the top ${$("sc-topn").value} from "${$("sc-rot-universe").selectedOptions[0].text}", changing them each month.`)) return;
+    const btn = $("sc-save"); btn.disabled = true;
+    try {
+      await api("/api/scanner/settings", { method: "PUT", body: { auto_rotate: on, universe: $("sc-rot-universe").value, top_n: +$("sc-topn").value, lookback_days: +$("sc-rot-lookback").value } });
+      toast(on ? "Automatic rotation is on." : "Rotation settings saved (rotation is off).");
+      initScanner();
+    } catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); }
+    finally { btn.disabled = false; }
+  }
+
+  async function backtestRotation() {
+    const btn = $("sc-bt"); btn.disabled = true; btn.textContent = "Testing… (up to a minute)";
+    $("sc-bt-error").textContent = "";
+    try {
+      const r = await api("/api/scanner/backtest", { method: "POST", body: { universe: $("sc-rot-universe").value, top_n: +$("sc-topn").value, lookback_days: +$("sc-rot-lookback").value, start: $("sc-bt-start").value || "2021-01-01" } });
+      const row = (label, m) => m ? `<tr><td>${label}</td><td class="num ${cls(m.cagr_pct)}">${pctS(m.cagr_pct)}</td><td class="num down">${m.max_drawdown_pct.toFixed(1)}%</td><td class="num">${m.calmar ?? "—"}</td><td class="num hide-sm">${m.trades ?? "—"}</td></tr>` : "";
+      $("sc-bt-table").querySelector("tbody").innerHTML = row(`<b>Rotation</b><br><span class="small muted">top ${$("sc-topn").value} · ${esc(r.strategy.replace(/_/g, " "))}</span>`, r.metrics) + row("Buy &amp; hold<br>SPY", r.spy);
+      $("sc-bt-surv").classList.toggle("hidden", !r.survivorship_warning);
+      $("sc-bt-picks").innerHTML = "Recent monthly picks: " + r.picks.slice(-6).map((p) => `${esc(p.date.slice(0, 7))}: ${esc(p.picks.join(", ") || "none")}`).join(" · ");
+      $("sc-bt-result").classList.remove("hidden");
+    } catch (e) { if (e.message !== "Unauthorized") $("sc-bt-error").textContent = e.message; }
+    finally { btn.disabled = false; btn.textContent = "Backtest rotation"; }
+  }
 
   async function initSmart() {
     if (!smInit) {

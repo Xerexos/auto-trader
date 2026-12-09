@@ -182,6 +182,59 @@
     </section>
 
     <!-- BROKERS -->
+    <section data-view="scanner" class="view hidden">
+      <div class="card">
+        <h2>Scanner</h2>
+        <p class="muted small">Checks a whole list with your current strategy (<b id="sc-strategy">…</b>) and ranks the ones it would hold by momentum: how much they rose over the period. Strong recent risers have tended to keep rising for a while, but they can also fall hard when the market turns.</p>
+        <div class="form-grid">
+          <label>List <select id="sc-universe"></select></label>
+          <label>Momentum period
+            <select id="sc-lookback"><option value="63">3 months</option><option value="126">6 months</option><option value="252" selected>12 months</option></select>
+          </label>
+        </div>
+        <div class="btn-group"><button class="btn primary" id="sc-run">Scan</button></div>
+        <p id="sc-error" class="error" role="alert"></p>
+        <p id="sc-note" class="muted small"></p>
+        <div class="table-wrap hidden" id="sc-table-wrap">
+          <table class="table" id="sc-table">
+            <thead><tr><th>#</th><th>Symbol</th><th>Strategy</th><th class="num">Momentum</th><th class="num hide-sm">1 month</th><th class="num hide-sm">Swings/yr</th><th class="num">Price</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Automatic rotation</h2>
+        <p class="muted small">When on, the bot ignores your Symbols list. On the first check of each month it holds the top picks from the scanner list, split equally, and sells the ones it bought that dropped out. Between months your strategy's own exits still apply. It never sells holdings it didn't buy itself.</p>
+        <div class="banner warn small" id="sc-rot-warn">Rotation trades more and can fall further than the market. In tests on the ETF list it beat SPY in some years and lagged badly in others (2015–2020). Backtest it, then paper trade it before using real money.</div>
+        <label class="check"><input type="checkbox" id="sc-auto"> Turn on automatic rotation</label>
+        <div class="form-grid">
+          <label>List <select id="sc-rot-universe"></select></label>
+          <label>How many to hold<input id="sc-topn" type="number" min="1" max="20" step="1"></label>
+          <label>Momentum period
+            <select id="sc-rot-lookback"><option value="63">3 months</option><option value="126">6 months</option><option value="252">12 months</option></select>
+          </label>
+          <label>Backtest from<input id="sc-bt-start" type="date" value="2021-01-01"></label>
+        </div>
+        <div class="btn-group">
+          <button class="btn primary" id="sc-save">Save rotation settings</button>
+          <button class="btn" id="sc-bt">Backtest rotation</button>
+        </div>
+        <p id="sc-rot-state" class="muted small"></p>
+        <p id="sc-bt-error" class="error" role="alert"></p>
+        <div id="sc-bt-result" class="hidden">
+          <div class="table-wrap">
+            <table class="table" id="sc-bt-table">
+              <thead><tr><th></th><th class="num">Per year</th><th class="num">Worst drop</th><th class="num">Calmar</th><th class="num hide-sm">Trades</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="sc-bt-surv" class="banner warn small hidden">This list was chosen in 2026, so it includes companies that we now know grew huge (NVDA, TSLA…). Backtests on it look far better than anyone could have done at the time. Only the ETF list gives a fair test.</p>
+          <p class="muted small" id="sc-bt-picks"></p>
+        </div>
+      </div>
+    </section>
+
     <section data-view="smart" class="view hidden">
       <div class="card">
         <h2>Smart money</h2>

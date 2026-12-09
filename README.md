@@ -41,6 +41,7 @@ Libraries go into the same Python that runs the bot. Only the fixed package list
 | `optimize --strategy breakout [--trials 100] [--objective calmar\|sharpe\|return] [--train 0.7]` | Searches for better settings with machine learning, then checks them on data the search never saw (see below). |
 | `run [--once]` | Runs the trading loop. With `--once` it runs a single cycle, which is handy with cron or Task Scheduler. |
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
+| `scan [--list etfs\|large_caps\|custom] [--lookback 252]` | Ranks a whole list by momentum among the symbols your strategy would hold (see [Scanner](#scanner)). `--backtest [--hold 5] [--start 2021-01-01]` tests monthly rotation into the top picks against SPY. |
 | `reset-paper [--cash 1000]` | Starts the paper account over with fresh cash and no positions. Changing `paper.starting_cash` alone doesn't change an account that already exists. You can also do this under **Settings → Paper account**. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
 | `serve [--tailscale] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. `--tailscale` publishes it privately to your phone over Tailscale (see [Android app](#android-app)). |
@@ -102,6 +103,22 @@ Results on real prices, 2021 to December 2026, with the default settings, no lev
 On QQQ the ladder earned nearly the buy-and-hold return with less than half the worst drop. On SPY nothing beat buy-and-hold. The IBS dip strategy's large returns in the video came from leverage and other markets; without leverage it earned 5–8% a year.
 
 To add your own strategy, subclass `autotrader.strategies.base.Strategy`, then register it in `autotrader/strategies/__init__.py`. The `target(bars)` method returns, for each bar, the share of a full position to hold, from 0 (flat) to 1 (fully long). Set `fill = "close"` if it should trade at that bar's close instead of the next open. List its settings in `PARAMS` (each a `Param` with a range) so the dashboard, `--param` and the optimizer pick them up automatically.
+
+## Scanner
+
+The bot normally trades only the symbols in your list. The **Scanner** page (or `python -m autotrader scan`) checks a bigger list with your current strategy and ranks the symbols it would hold by **momentum**: how much they rose over the last 3, 6 or 12 months. Tap **Add** to put one in your Symbols list.
+
+Lists:
+- `etfs`: 38 ETFs covering US indexes, sectors, international markets, bonds, gold and oil.
+- `large_caps`: 60 large US companies.
+- `custom`: your own list, under `scanner: custom:` in `config.yaml`.
+
+**Automatic rotation** (off by default) makes the bot ignore your Symbols list. On the first check of each month it holds the top `top_n` picks, split equally, and sells the ones it bought that dropped out of the top. Your strategy's exits still apply between months, and each position is capped at `max_total_exposure_pct / top_n`. It only sells positions it bought itself, never your other holdings. Stocks that cost more than your max-per-stock limit for one share are skipped.
+
+Be realistic about it:
+- On the ETF list (top 5, 12-month momentum, trend filter) it earned +13.4%/yr from 2021 to December 2026, with a worst drop of −26%. Buying and holding SPY earned +13.5%/yr with a worst drop of −24%.
+- In 2015–2020 it earned almost nothing while SPY earned about 13%/yr. Its edge over buy-and-hold comes and goes.
+- Backtests on `large_caps` look spectacular, but only because the list was chosen in 2026 and includes companies we now know became giants (survivorship bias). The app warns about this. Only the ETF list is a fair test.
 
 ## Smart money
 
