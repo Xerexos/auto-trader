@@ -63,6 +63,9 @@ def status(cli: str) -> dict:
         "dns_name": (me.get("DNSName") or "").rstrip("."),
         "ips": me.get("TailscaleIPs") or [],
         "magic_dns": bool((st.get("CurrentTailnet") or {}).get("MagicDNSEnabled", True)),
+        # Tailscale lists the names it can get HTTPS certificates for; empty when
+        # "HTTPS Certificates" is off for the tailnet (then https:// can't work).
+        "cert_domains": [d.rstrip(".") for d in (st.get("CertDomains") or [])],
     }
 
 
@@ -95,15 +98,21 @@ def setup(port: int) -> dict:
                              "log in to both with the same account, then try again. "
                              "If it's installed somewhere unusual, set TAILSCALE_CLI to its path.")
     info = status(cli)
-    ok, msg = serve_https(cli, port) if info["dns_name"] else (False, "MagicDNS is off")
+    if not info["dns_name"]:
+        ok, msg = False, "MagicDNS is off"
+    elif info["dns_name"] not in info["cert_domains"]:
+        ok, msg = False, "HTTPS Certificates are off for this tailnet"
+    else:
+        ok, msg = serve_https(cli, port)
     if ok:
         return {"host": "127.0.0.1", "url": f"https://{info['dns_name']}", "mode": "https", "cli": cli,
                 "note": None}
     ip = ipv4(info)
     if not ip:
         raise TailscaleError("Couldn't find this computer's Tailscale address.")
-    hint = ("To get an https:// address instead, turn on MagicDNS and HTTPS Certificates in the "
-            "Tailscale admin console (DNS page), then restart this command.")
+    hint = (f"Using http:// because {msg}. To get an https:// address instead, turn on MagicDNS and "
+            "HTTPS Certificates at https://login.tailscale.com/admin/dns, then restart this command. "
+            "If Windows Firewall asks about Python, allow it on private networks.")
     if "serve" in msg.lower() and ("not enabled" in msg.lower() or "access" in msg.lower()):
         hint = "Tailscale said: " + msg.splitlines()[0] + "\n  " + hint
     return {"host": ip, "url": f"http://{ip}:{port}", "mode": "ip", "cli": cli, "note": hint}

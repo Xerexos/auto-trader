@@ -15,7 +15,7 @@ def fake_run(responses, calls):
     return run
 
 
-STATUS = json.dumps({"BackendState": "Running",
+STATUS = json.dumps({"BackendState": "Running", "CertDomains": ["my-pc.tail1234.ts.net"],
                      "Self": {"DNSName": "my-pc.tail1234.ts.net.", "TailscaleIPs": ["100.101.102.103", "fd7a::1"]}})
 
 
@@ -40,6 +40,17 @@ def test_falls_back_to_tailscale_ip(monkeypatch):
     assert ts["mode"] == "ip" and ts["host"] == "100.101.102.103"
     assert ts["url"] == "http://100.101.102.103:8123"
     assert "HTTPS" in ts["note"]
+
+
+def test_falls_back_when_https_certificates_are_off(monkeypatch):
+    calls = []
+    no_certs = json.dumps({**json.loads(STATUS), "CertDomains": None})
+    monkeypatch.setattr(tailscale, "find_cli", lambda: "tailscale")
+    monkeypatch.setattr(subprocess, "run", fake_run({"status --json": (0, no_certs, "")}, calls))
+    ts = tailscale.setup(8000)
+    assert ts["mode"] == "ip" and ts["url"] == "http://100.101.102.103:8000"
+    assert "HTTPS Certificates are off" in ts["note"]
+    assert not any(c[0] == "serve" for c in calls)  # never publishes an https address that can't work
 
 
 def test_not_logged_in(monkeypatch):

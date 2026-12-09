@@ -253,7 +253,7 @@ The Android app is in `mobile/`. It's the same dashboard packaged as a real app 
    ```
 4. Open the app on your phone (with the Tailscale app connected), enter that address and the token, then tap **Connect**.
 
-How it works: the server only listens on the computer itself (`127.0.0.1`), and `tailscale serve` passes requests from your own Tailscale devices to it over HTTPS. When the server stops, the Tailscale address is switched off again (add `--keep-tailscale-serve` to keep it). If HTTPS isn't turned on for your tailnet, `--tailscale` falls back to listening on the computer's Tailscale IP, and the address looks like `http://100.x.y.z:8000`. That address is still only reachable from your own Tailscale devices.
+How it works: the server only listens on the computer itself (`127.0.0.1`), and `tailscale serve` passes requests from your own Tailscale devices to it over HTTPS. When the server stops, the Tailscale address is switched off again (add `--keep-tailscale-serve` to keep it). If HTTPS Certificates aren't turned on for your tailnet (`tailscale cert` then says "your Tailscale account does not support getting TLS certs"), `--tailscale` falls back to listening on the computer's Tailscale IP, and the address looks like `http://100.x.y.z:8000`. That address is still only reachable from your own Tailscale devices.
 
 Tips:
 - To keep the bot running when you close the terminal, run it as a service or in `tmux`/`screen`, and set your computer not to sleep.
