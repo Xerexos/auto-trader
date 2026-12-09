@@ -25,7 +25,8 @@
         <small class="muted">Shown when you start <code>python -m autotrader serve --tailscale</code>. Keep the Tailscale app connected on this phone.</small>
       </label>
       <label>Access token
-        <input id="token" type="password" autocomplete="current-password" required placeholder="Paste the access token">
+        <input id="token" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required placeholder="Paste the access token">
+        <label class="small muted show-token"><input type="checkbox" id="show-token"> Show token</label>
       </label>
       <button class="btn primary" type="submit">Connect</button>
       <p id="login-error" class="error" role="alert"></p>

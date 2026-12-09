@@ -80,6 +80,8 @@
     $("login-error").textContent = msg;
   }
 
+  $("show-token").addEventListener("change", (e) => { $("token").type = e.target.checked ? "text" : "password"; });
+
   $("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = e.submitter || e.target.querySelector("button");
