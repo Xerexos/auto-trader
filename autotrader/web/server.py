@@ -741,6 +741,58 @@ def create_app(config_path: str = "config.yaml", token: str | None = None,
         return {"quarters": processed(cache_dir(bot.cfg())), "job": smart_job, "user_agent_set": _sm_ua_ok(),
                 "top_institutions": bot.cfg().get("smart_money", {}).get("top_institutions", 200)}
 
+    # ------------------------------------------------------------ Congress trades
+    congress_job = {"status": "idle", "message": "", "progress": None, "error": None}
+
+    @app.get("/api/congress", dependencies=A)
+    def congress_trades(name: str = "", ticker: str = "", side: str = "", days: int = 0, limit: int = 100):
+        from autotrader.smartmoney import congress
+        from autotrader.smartmoney.report import cache_dir
+        if side not in ("", "buy", "sell", "exchange"):
+            raise HTTPException(400, "side must be buy, sell or exchange")
+        rows, stats = congress.load(cache_dir(bot.cfg()))
+        found = congress.search(rows, name=name[:60], ticker=ticker[:10], side=side,
+                                days=days or None, limit=max(1, min(limit, 500)))
+        return {"trades": found, "total_trades": len(rows), "job": congress_job,
+                "asset_types": congress.ASSET_TYPES,
+                "stats": {"filings": stats["filings"], "read": stats["read"], "missing": stats["missing"],
+                          "paper": stats["paper"][:30], "paper_count": len(stats["paper"]),
+                          "unparsed": stats["unparsed"][:30], "updated": stats["updated"]}}
+
+    @app.get("/api/congress/members", dependencies=A)
+    def congress_members():
+        from autotrader.smartmoney import congress
+        from autotrader.smartmoney.report import cache_dir
+        rows, _ = congress.load(cache_dir(bot.cfg()))
+        return {"members": congress.members(rows)}
+
+    @app.post("/api/congress/refresh", dependencies=A)
+    def congress_refresh():
+        from autotrader.smartmoney import congress
+        from autotrader.smartmoney.http import Http
+        from autotrader.smartmoney.report import cache_dir
+        if congress_job["status"] == "running":
+            raise HTTPException(409, "A download is already running.")
+        congress_job.update(status="running", message="Downloading the House trade lists…", progress=None, error=None)
+
+        def run():
+            try:
+                ht = congress.HouseTrades(cache_dir(bot.cfg()), Http(timeout=60))
+                res = ht.refresh(congress.default_years(),
+                                 progress=lambda d, n: congress_job.update(
+                                     message=f"Reading trade reports: {d} of {n}", progress=d / n if n else 1))
+                smart_cache.clear()
+                congress_job.update(status="done", progress=1.0,
+                                    message=f"Up to date: {res['filings']} reports"
+                                            + (f", {len(res['errors'])} couldn't be downloaded" if res["errors"] else "") + ".")
+                log.info("Congress trades refreshed: %s", res)
+            except Exception as e:
+                congress_job.update(status="error", error=str(e), message="")
+                log.exception("Congress refresh failed")
+
+        threading.Thread(target=run, name="congress-refresh", daemon=True).start()
+        return {"job": congress_job}
+
     @app.post("/api/smart/institutions/refresh", dependencies=A)
     def smart_refresh():
         from autotrader.smartmoney import institutions

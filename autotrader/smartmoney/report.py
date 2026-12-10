@@ -47,12 +47,25 @@ def symbol_report(cfg: dict, symbol: str, top_n: int | None = None, http: Http |
                                         info.get("class_rank", 0), info.get("classes", 1)) if pair else
             {"available": False, "missing": True,
              "reason": "Institutional data hasn't been downloaded yet."})
-    rep = {"symbol": symbol, "company": title, "insiders": ins, "shorts": sh, "institutions": inst}
+    rep = {"symbol": symbol, "company": title, "insiders": ins, "shorts": sh, "institutions": inst,
+           "congress": _safe(lambda: _congress(cd, symbol))}
     rep["signals"] = signals(rep)
     bull = sum(1 for x in rep["signals"] if x["tone"] == "bull")
     bear = sum(1 for x in rep["signals"] if x["tone"] == "bear")
     rep["lean"] = "bullish" if bull > bear else "bearish" if bear > bull else "mixed" if bull else "neutral"
     return rep
+
+
+def _congress(cd: Path, symbol: str) -> dict:
+    from autotrader.smartmoney import congress
+    try:
+        rows, stats = congress.load(cd)
+    except Exception as e:  # never let this optional section break the whole report
+        return {"available": False, "reason": f"Couldn't read the Congress data: {e}"}
+    if not stats["read"]:
+        return {"available": False, "missing": True,
+                "reason": "Congress trades haven't been downloaded yet."}
+    return {"available": True, **congress.ticker_summary(rows, symbol, days=90), "updated": stats["updated"]}
 
 
 def _m(v: float) -> str:
@@ -101,6 +114,18 @@ def signals(rep: dict) -> list[dict]:
         r5, rp = sh.get("volume_ratio_5d"), sh.get("volume_ratio_prior")
         if r5 is not None and rp is not None and r5 - rp >= 10:
             add("bear", f"Short-sale share of daily volume jumped to {r5:.0f}% (from {rp:.0f}% before).")
+
+    cg = rep.get("congress") or {}
+    if cg.get("available") and (cg["buys"] or cg["sells"]):
+        who = lambda names: ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")  # noqa: E731
+        parts = []
+        if cg["buyers"]:
+            parts.append(f"bought by {who(cg['buyers'])}")
+        if cg["sellers"]:
+            parts.append(f"sold by {who(cg['sellers'])}")
+        add("info", f"Members of Congress reported {cg['buys']} buy(s) and {cg['sells']} sale(s) in the last "
+                    f"{cg['days']} days: {'; '.join(parts)}. Trades are reported up to 45 days late, and "
+                    f"copying them hasn't reliably beaten the market.")
 
     inst = rep["institutions"]
     t = inst.get("top") if inst.get("available") else None

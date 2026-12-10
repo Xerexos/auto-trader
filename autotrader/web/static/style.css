@@ -280,3 +280,6 @@ tr.clickable:hover td { background: var(--panel-2); }
   #sc-table .badge { font-size: 10px; padding: 1px 6px; }
   #sc-bt-table td:first-child { font-size: 12px; }
 }
+#cg-table td, #sm-congress td { white-space: normal; vertical-align: top; }
+#cg-table td.cg-when, #sm-congress td.cg-when { white-space: nowrap; }
+@media (max-width: 640px) { #cg-table td, #sm-congress td { padding-left: 4px; padding-right: 4px; } }

@@ -272,6 +272,39 @@
           <h2 id="sm-inst-title">Largest institutions</h2>
           <div id="sm-inst"></div>
         </div>
+
+        <div class="card">
+          <h2>Members of Congress</h2>
+          <div id="sm-congress"></div>
+        </div>
+      </div>
+
+      <div class="card" id="cg-card">
+        <h2>Congress trades</h2>
+        <p class="muted small">Stock trades that members of the US House reported. Search by member name, stock, or both. Members have up to 45 days to report, and amounts are given as ranges. Senate trades aren't included yet.</p>
+        <form id="cg-form" class="form-grid">
+          <label>Member name<input id="cg-name" list="cg-names" placeholder="e.g. Pelosi" autocomplete="off" spellcheck="false"></label>
+          <datalist id="cg-names"></datalist>
+          <label>Stock symbol<input id="cg-ticker" placeholder="e.g. NVDA" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+          <label>Buys or sells
+            <select id="cg-side"><option value="">Both</option><option value="buy">Buys</option><option value="sell">Sells</option></select>
+          </label>
+          <label>Period
+            <select id="cg-days"><option value="30">Last 30 days</option><option value="90" selected>Last 90 days</option><option value="365">Last year</option><option value="0">All (2 years)</option></select>
+          </label>
+          <div class="btn-group"><button class="btn primary" type="submit" id="cg-go">Search</button>
+            <button class="btn" type="button" id="cg-clear">Latest trades</button></div>
+        </form>
+        <p id="cg-error" class="error" role="alert"></p>
+        <p id="cg-status" class="muted small"></p>
+        <div class="btn-group"><button class="btn small" type="button" id="cg-refresh">Download latest reports</button></div>
+        <div class="table-wrap hidden" id="cg-wrap">
+          <table class="table" id="cg-table">
+            <thead><tr><th>Traded</th><th>Member</th><th>Trade</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="cg-paper" class="muted small"></p>
       </div>
 
       <div class="card">

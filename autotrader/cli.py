@@ -310,6 +310,41 @@ def cmd_scan(cfg: dict, args) -> int:
     return 0
 
 
+def cmd_congress(cfg: dict, args) -> int:
+    from autotrader.smartmoney import congress
+    from autotrader.smartmoney.http import Http
+    from autotrader.smartmoney.report import cache_dir
+
+    cd = cache_dir(cfg)
+    rows, stats = congress.load(cd)
+    if args.refresh or not stats["read"]:
+        print("Downloading House trade reports (this year and last)…")
+        res = congress.HouseTrades(cd, Http(timeout=60)).refresh(
+            congress.default_years(), progress=lambda d, n: print(f"  {d}/{n}", end="\r", flush=True))
+        print(f"\n  {res['filings']} reports, {res['downloaded']} new" +
+              (f", {len(res['errors'])} failed" if res["errors"] else ""))
+        rows, stats = congress.load(cd)
+    if args.members:
+        ms = [m for m in congress.members(rows) if not args.name or congress._norm(args.name) in congress._norm(m["name"])]
+        for m in ms:
+            print(f"{m['name']:<34} {m['district']:<6} {m['trades']:>4} trades  last {m['last']}")
+        return 0
+    found = congress.search(rows, name=args.name or "", ticker=args.ticker or "", side=args.side or "",
+                            days=args.days or None, limit=args.limit)
+    if not found:
+        print("No trades found. Try a longer --days, or check the spelling with --members.")
+        return 0
+    print(f"{'Traded':<11} {'Member':<26} {'Trade':<5} {'Ticker':<7} {'Amount':<26} Asset")
+    for r in found:
+        flag = "?" if r["date_suspect"] else " "
+        kind = "" if r["asset_type"] == "ST" else f" [{congress.ASSET_TYPES.get(r['asset_type'], r['asset_type'])}]"
+        print(f"{r['date']}{flag}{r['member'][:26]:<26} {r['type'][:5]:<5} {str(r['ticker'] or '-'):<7} "
+              f"{r['amount'][:26]:<26} {r['asset'][:40]}{kind}")
+    print(f"\n{len(found)} trades. Reported up to 45 days late; amounts are ranges. "
+          f"{len(stats['paper'])} paper-filed reports can't be read automatically.")
+    return 0
+
+
 def cmd_reset_paper(cfg: dict, args) -> int:
     from autotrader.brokers.paper import reset_paper_account
     try:
@@ -513,6 +548,16 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--hold", type=int, help="with --backtest: how many picks to hold (default: scanner.top_n)")
     sc.add_argument("--start", default="2021-01-01", help="with --backtest: first day")
     sc.set_defaults(fn=cmd_scan)
+
+    cg = sub.add_parser("congress", help="stock trades reported by members of the US House")
+    cg.add_argument("--name", help="member name, e.g. Pelosi or 'Nancy Pelosi'")
+    cg.add_argument("--ticker", help="stock symbol, e.g. NVDA")
+    cg.add_argument("--side", choices=["buy", "sell", "exchange"])
+    cg.add_argument("--days", type=int, default=90, help="only trades in the last N days (0 = all; default 90)")
+    cg.add_argument("--limit", type=int, default=50)
+    cg.add_argument("--members", action="store_true", help="list members who reported trades")
+    cg.add_argument("--refresh", action="store_true", help="download the latest reports first")
+    cg.set_defaults(fn=cmd_congress)
 
     rp = sub.add_parser("reset-paper", help="start the paper account over with fresh cash")
     rp.add_argument("--cash", type=float, help="starting cash (default: paper.starting_cash in config.yaml)")

@@ -861,7 +861,90 @@
     finally { btn.disabled = false; btn.textContent = "Backtest rotation"; }
   }
 
+  // ---------------------------------------------------------------- Congress
+  let cgTimer = null, cgInit = false, cgTypes = {};
+  const cgTrade = (t) => (t.type === "buy" ? '<span class="badge bull">Buy</span>' : t.type === "sell" ? `<span class="badge bear">Sell${t.partial ? " (part)" : ""}</span>` : '<span class="badge subtle">Exchange</span>');
+  // three columns so it fits a phone: when · who · what
+  const cgRows = (list) => list.map((t) => `<tr>
+      <td class="cg-when">${esc(day(t.date))}${t.date_suspect ? ' <span class="small down" title="The trade date is after the date it was reported: likely a typo in the filing">?</span>' : ""}<br><span class="small muted">filed ${esc(day(t.filed))}</span></td>
+      <td><a href="#" data-member="${esc(t.member)}">${esc(t.member)}</a><br><span class="small muted">${esc(t.district)}${t.owner !== "Self" ? " · " + esc(t.owner) : ""}</span></td>
+      <td>${cgTrade(t)} ${t.ticker ? `<b>${esc(t.ticker)}</b>` : ""} <span class="small">${esc(t.amount)}</span>
+        <br><span class="small muted">${esc(t.asset)}${t.asset_type !== "ST" ? ` · ${esc(cgTypes[t.asset_type] || t.asset_type)}` : ""} · <a href="${esc(t.url)}" target="_blank" rel="noopener">report</a></span></td></tr>`).join("");
+
+  async function cgSearch(opts = {}) {
+    const q = new URLSearchParams({ name: $("cg-name").value.trim(), ticker: $("cg-ticker").value.trim().toUpperCase(),
+      side: $("cg-side").value, days: opts.latest ? "0" : $("cg-days").value, limit: opts.latest ? "50" : "300" });
+    $("cg-error").textContent = "";
+    const btn = $("cg-go"); btn.disabled = true;
+    try {
+      const r = await api("/api/congress?" + q);
+      cgTypes = r.asset_types || {};
+      cgShowStatus(r);
+      if (!r.stats.read) { $("cg-wrap").classList.add("hidden"); return; }
+      const what = [q.get("name") && `“${q.get("name")}”`, q.get("ticker")].filter(Boolean).join(" · ");
+      $("cg-table").querySelector("tbody").innerHTML = r.trades.length ? cgRows(r.trades)
+        : `<tr><td colspan="3" class="muted">No trades found${what ? " for " + esc(what) : ""}${q.get("days") !== "0" ? " in this period. Try a longer period." : "."}</td></tr>`;
+      $("cg-wrap").classList.remove("hidden");
+      const words = q.get("name").toLowerCase().split(/\s+/).filter(Boolean);
+      const paperHits = words.length ? r.stats.paper.filter((p) => words.every((w) => p.name.toLowerCase().includes(w))) : [];
+      $("cg-paper").innerHTML = !r.stats.paper_count ? "" :
+        `${r.stats.paper_count} reports were filed on paper (scanned images) and can't be read automatically.` +
+        (paperHits.length ? " This member's paper reports: " + paperHits.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(day(p.filed))}</a>`).join(", ") + "." : "");
+    } catch (e) { if (e.message !== "Unauthorized") $("cg-error").textContent = e.message; }
+    finally { btn.disabled = false; }
+  }
+
+  function cgShowStatus(r) {
+    const j = r.job || {};
+    const s = r.stats;
+    $("cg-refresh").disabled = j.status === "running";
+    $("cg-refresh").textContent = s.read ? "Download latest reports" : "Download Congress trades (about a minute)";
+    $("cg-status").textContent = j.status === "running" ? (j.message || "Downloading…")
+      : j.status === "error" ? "Download failed: " + j.error
+      : s.read ? `${r.total_trades.toLocaleString()} trades from ${s.read} reports, this year and last. Updated ${s.updated ? s.updated.replace("T", " ") : "—"}.`
+      : "Not downloaded yet. Tap the button below to download this year's and last year's House trade reports.";
+    clearTimeout(cgTimer);
+    if (j.status === "running") cgTimer = setTimeout(() => { if (current === "smart") cgSearch({ latest: true }); }, 3000);
+  }
+
+  async function cgLoadNames() {
+    try {
+      const r = await api("/api/congress/members");
+      $("cg-names").innerHTML = r.members.map((m) => `<option value="${esc(m.name)}">${esc(m.district)} · ${m.trades} trades</option>`).join("");
+    } catch { /* suggestions are optional */ }
+  }
+
+  function initCongress() {
+    if (cgInit) return;
+    cgInit = true;
+    $("cg-form").addEventListener("submit", (e) => { e.preventDefault(); cgSearch(); });
+    $("cg-clear").addEventListener("click", () => { $("cg-name").value = ""; $("cg-ticker").value = ""; $("cg-side").value = ""; cgSearch({ latest: true }); });
+    $("cg-refresh").addEventListener("click", async () => {
+      $("cg-refresh").disabled = true;
+      try { await api("/api/congress/refresh", { method: "POST" }); cgSearch({ latest: true }); }
+      catch (e) { if (e.message !== "Unauthorized") toast(e.message, true); $("cg-refresh").disabled = false; }
+    });
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest("[data-member]"); if (!a) return;
+      e.preventDefault();
+      $("cg-name").value = a.dataset.member; $("cg-ticker").value = ""; $("cg-days").value = "0";
+      cgSearch(); $("cg-card").scrollIntoView({ behavior: "smooth" });
+    });
+    cgLoadNames();
+    cgSearch({ latest: true });
+  }
+
+  function renderCongress(c) {
+    const el = $("sm-congress");
+    if (!c || !c.available) { el.innerHTML = `<p class="muted small">${esc((c && c.reason) || "No data.")} Use <b>Congress trades</b> below to download it.</p>`; return; }
+    el.innerHTML = `<dl class="kv"><dt>Buys (last ${c.days} days)</dt><dd class="${c.buys ? "up" : ""}">${c.buys}${c.buyers.length ? " · " + esc(c.buyers.join(", ")) : ""}</dd>
+      <dt>Sales</dt><dd>${c.sells}${c.sellers.length ? " · " + esc(c.sellers.join(", ")) : ""}</dd></dl>` +
+      (c.trades.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Traded</th><th>Member</th><th>Trade</th></tr></thead><tbody>${cgRows(c.trades.slice(0, 15))}</tbody></table></div>`
+        : '<p class="muted small">No member of the House reported trading it in this period.</p>');
+  }
+
   async function initSmart() {
+    initCongress();
     if (!smInit) {
       smInit = true;
       $("sm-form").addEventListener("submit", (e) => { e.preventDefault(); lookupSmart($("sm-symbol").value); });
@@ -988,6 +1071,7 @@
     renderShorts(r.shorts);
     renderInsiders(r.insiders);
     renderInst(r.institutions);
+    renderCongress(r.congress);
   }
 
   function spark(rows) {

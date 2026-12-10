@@ -42,6 +42,7 @@ Libraries go into the same Python that runs the bot. Only the fixed package list
 | `run [--once]` | Runs the trading loop. With `--once` it runs a single cycle, which is handy with cron or Task Scheduler. |
 | `status` | Shows cash, positions, unrealized P&L and the kill-switch state. |
 | `scan [--list etfs\|large_caps\|custom] [--lookback 252]` | Ranks a whole list by momentum among the symbols your strategy would hold (see [Scanner](#scanner)). `--backtest [--hold 5] [--start 2021-01-01]` tests monthly rotation into the top picks against SPY. |
+| `congress [--name pelosi] [--ticker NVDA] [--side buy] [--days 90] [--members] [--refresh]` | Searches stock trades reported by members of the US House (see [Smart money](#smart-money)). |
 | `reset-paper [--cash 1000]` | Starts the paper account over with fresh cash and no positions. Changing `paper.starting_cash` alone doesn't change an account that already exists. You can also do this under **Settings → Paper account**. |
 | `kill` / `resume` | Turns the kill switch on or off. While it's on, no orders of any kind are placed. |
 | `serve [--tailscale] [--port 8000] [--start-bot]` | Starts the web dashboard and the API that the Android app uses. `--tailscale` publishes it privately to your phone over Tailscale (see [Android app](#android-app)). |
@@ -148,6 +149,16 @@ Insider and short data are fetched live when you look up a stock, and cached.
 - **Corporate actions can look like trades.** A merger, spin-off or ticker change can make everyone "sell" one security and "buy" another; these are marked.
 - **Ticker matching is approximate.** 13F filings identify stocks by CUSIP, not ticker. Common ETFs and dual-class stocks (GOOG/GOOGL, BRK-A/BRK-B) are mapped explicitly, and other stocks are matched by company name. If a stock with several share classes might be matched to the wrong one, the page says so. You can pin a stock to the right CUSIP in `config.yaml` under `smart_money: cusips:`.
 - The "Leans bullish/bearish" label just counts rule-of-thumb signals. It's not a prediction.
+
+### Congress trades
+
+The **Congress trades** card on the Smart money page (or `python -m autotrader congress`) searches the stock trades that members of the US **House** reported. You can search by member name (any part, in any order, with suggestions as you type), by stock symbol, or both, and filter by buys or sells and period. Tap a member's name to see all of their trades. Looking up a stock also shows which members bought or sold it in the last 90 days.
+
+- **Data:** the official Periodic Transaction Reports from the House Clerk (disclosures-clerk.house.gov). The first **Download** reads this year's and last year's reports, about 1,000 PDFs, in about a minute. Later downloads only fetch new reports.
+- **Paper filings:** reports filed on paper are scanned images that can't be read automatically. The app links to them instead.
+- **Reading the dates:** members have up to **45 days** to report a trade, so each row shows both the trade date and the filing date. Amounts are given only as ranges. A **?** marks a trade dated after it was reported, which is almost always a typo in the filing.
+- **Use:** copying these trades hasn't reliably beaten the market. By law (5 U.S.C. 13107) these reports may not be used for commercial purposes, to set anyone's credit rating, or to solicit money. Personal research is fine.
+- **Senate trades aren't included yet.** The Senate's site requires each person to accept those legal terms before searching.
 
 ## Brokers
 
