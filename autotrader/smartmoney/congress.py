@@ -26,7 +26,7 @@ from pathlib import Path
 from autotrader.smartmoney.http import DataError, Http
 
 BASE = "https://disclosures-clerk.house.gov/public_disc"
-PARSER_VERSION = 3
+PARSER_VERSION = 4  # bump to re-read every cached report
 INDEX_MAX_AGE = 6 * 3600  # re-download the current year's index after 6 hours
 
 TYPES = {"P": "buy", "S": "sell", "S (partial)": "sell", "E": "exchange"}
@@ -121,8 +121,16 @@ def clean_name(first: str, last: str) -> str:
     return " ".join(words)
 
 
+def require_pdf_reader() -> None:
+    try:
+        import pypdf  # noqa: F401
+    except ImportError as e:
+        raise DataError("The PDF reader isn't installed. Run `pip install -r requirements.txt` "
+                        "(or `pip install pypdf`) in the bot's virtual environment, then restart the server.") from e
+
+
 def _pdf_text(data: bytes) -> str:
-    from pypdf import PdfReader  # pip install pypdf
+    from pypdf import PdfReader
     reader = PdfReader(io.BytesIO(data))
     return "\n".join((p.extract_text() or "") for p in reader.pages)
 
@@ -171,17 +179,23 @@ class HouseTrades:
             if rep.get("v") == PARSER_VERSION:
                 return rep
         data = self.http.request("GET", f["url"]).content
+        if not data.startswith(b"%PDF"):
+            raise DataError(f"{f['url']} didn't return a PDF")
         try:
             text = _pdf_text(data)
-        except Exception as e:  # damaged or unusual PDF
+        except ImportError:
+            require_pdf_reader()
+            raise
+        except Exception as e:  # a damaged or unusual PDF: list it with a link, try again next time
             text, err = "", str(e)
         else:
             err = None
         trades = parse_ptr_text(text) if text.strip() else []
         rep = {"v": PARSER_VERSION, "doc_id": f["doc_id"], "trades": trades,
-               "paper": not text.strip(), "unparsed": bool(text.strip()) and not trades}
+               "paper": not text.strip() and not err, "unparsed": bool(text.strip()) and not trades}
         if err:
             rep["error"] = err[:200]
+            rep["unparsed"] = True
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(rep))
         return rep
@@ -195,6 +209,7 @@ class HouseTrades:
 
     def refresh(self, years: list[int], progress=None, workers: int = 4) -> dict:
         """Download the indexes and every trade report not yet cached."""
+        require_pdf_reader()
         filings = []
         for y in years:
             filings += self.index(y, refresh=True)

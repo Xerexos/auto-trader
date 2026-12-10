@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from autotrader.smartmoney import congress as C
+from autotrader.smartmoney.http import DataError  # noqa: F401
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -90,7 +91,7 @@ class FakeHttp:
                 z.writestr(f"{y}FD.xml", XML.format(y=y))
             r.content = buf.getvalue()
         else:
-            r.content = url.encode()
+            r.content = b"%PDF-1.7 " + url.encode()
         return r
 
 
@@ -150,3 +151,29 @@ def test_congress_api(tmp_path, monkeypatch):
         assert c.get("/api/congress/members", headers=H).json()["members"][0]["name"] == "Nancy Pelosi"
     finally:
         next(gen, None)
+
+
+def test_missing_pdf_reader_is_an_error_not_paper(tmp_path, monkeypatch):
+    import builtins
+    real = builtins.__import__
+
+    def no_pypdf(name, *a, **k):
+        if name == "pypdf":
+            raise ImportError("No module named 'pypdf'")
+        return real(name, *a, **k)
+    monkeypatch.setattr(builtins, "__import__", no_pypdf)
+    ht = C.HouseTrades(tmp_path, FakeHttp())
+    with pytest.raises(C.DataError, match="pip install"):
+        ht.refresh([date.today().year])
+    assert not list((tmp_path / "congress" / "house").glob("*/*.json"))  # nothing cached as "paper"
+
+
+def test_unreadable_pdf_is_retried_later(tmp_path, monkeypatch):
+    def boom(data):
+        raise ValueError("bad xref")
+    monkeypatch.setattr(C, "_pdf_text", boom)
+    ht = C.HouseTrades(tmp_path, FakeHttp())
+    y = date.today().year
+    ht.refresh([y])
+    rows, stats = ht.trades([y])
+    assert stats["paper"] == [] and len(stats["unparsed"]) == 2
